@@ -27,9 +27,11 @@ export foreach_point, foreach_point_unsafe,
        foreach_neighbor, foreach_neighbor_unsafe,
        mapreduce_neighbor, mapreduce_neighbor_unsafe
 export TrivialNeighborhoodSearch, GridNeighborhoodSearch, PrecomputedNeighborhoodSearch,
-       TreeNeighborhoodSearch, CombinedGridNeighborhoodSearch, grid_nhs_pair
+       TreeNeighborhoodSearch, CombinedGridNeighborhoodSearch, grid_nhs_pair,
+       SortingGridNeighborhoodSearch
 export DictionaryCellList, FullGridCellList, SpatialHashingCellList, TreeCellList
 export DynamicVectorOfVectors, CompactVectorOfVectors
+export sorts_points, point_permutation
 export ParallelUpdate, SemiParallelUpdate, SerialIncrementalUpdate, SerialUpdate,
        ParallelIncrementalUpdate
 export requires_update, supports_inactive_points, supports_infinite_domain
