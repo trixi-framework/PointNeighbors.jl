@@ -288,6 +288,55 @@ function run_benchmark_full_grid(benchmark, n_points_per_dimension, iterations;
 end
 
 """
+    run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations;
+                               combined = true, kwargs...)
+
+Shortcut to call [`run_benchmark`](@ref) with a `SortingGridNeighborhoodSearch`,
+which sorts the points by cell in every update.
+Use this function with [`benchmark_wcsph`](@ref), [`benchmark_wcsph_rhs`](@ref) or
+[`benchmark_update_alternating`](@ref).
+
+# Arguments
+See [`run_benchmark_full_grid`](@ref).
+
+# Keywords
+- `combined = true`: Wrap the neighborhood search in a `CombinedGridNeighborhoodSearch`
+                     with a single point set (see `CombinedNHSWrapper`), like
+                     TrixiParticles.jl uses for a simulation with a single system.
+                     `combined = true` enables all optimizations of TrixiParticles.jl,
+                     like the SIMD-vectorized neighbor loop on CPUs.
+
+See [`run_benchmark`](@ref) for a list of additional available keywords.
+
+# Examples
+```julia
+using PointNeighbors
+include(joinpath(pkgdir(PointNeighbors), "benchmarks", "benchmarks.jl"));
+
+run_benchmark_sorting_grid(benchmark_wcsph_rhs, (10, 10), 3)
+```
+"""
+function run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations;
+                                    parallelization_backend = PolyesterBackend(),
+                                    combined = true, kwargs...)
+    NDIMS = length(n_points_per_dimension)
+    domain_size = point_cloud_size(n_points_per_dimension; rotation_angle = 10)
+    max_corner = Float32.(domain_size ./ maximum(domain_size))
+    min_corner = zero(max_corner)
+    nhs = SortingGridNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0, min_corner,
+                                               max_corner)
+    name = "SortingGridNeighborhoodSearch"
+
+    if combined
+        nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([nhs]))
+        name = "CombinedGridNeighborhoodSearch of " * name
+    end
+
+    run_benchmark(benchmark, n_points_per_dimension, iterations, (nhs,);
+                  names = [name;;], parallelization_backend, kwargs...)
+end
+
+"""
     run_benchmark_precomputed(benchmark, n_points_per_dimension, iterations;
                               max_neighbors = 128, kwargs...)
 
@@ -440,7 +489,10 @@ function almost_sorted_permutation(coordinates, nhs, sort_displacement)
         return PointNeighbors.cell_coords(point_coords .- displacement, grid_nhs)
     end
 
-    return sortperm(cell_coords)
+    # Like the `SortingCallback`, sort the cells in column-major order (the first coordinate
+    # varies fastest), which is the order of the cell indices of a `FullGridCellList`.
+    # Note that `reverse` reverses the order of the coordinates, not the sorting order.
+    return sortperm(cell_coords, by = reverse)
 end
 
 sorting_grid(nhs::GridNeighborhoodSearch) = nhs
@@ -452,4 +504,76 @@ function sorting_grid(nhs)
     search_radius = PointNeighbors.search_radius(nhs)
 
     return GridNeighborhoodSearch{ndims(nhs)}(; search_radius)
+end
+
+# A wrapper for a `CombinedGridNeighborhoodSearch` with a single point set, so that it
+# can be used with `run_benchmark` like a regular neighborhood search.
+#
+# A `CombinedGridNeighborhoodSearch` is initialized and updated per point set and finds
+# neighbors only through the `grid_nhs_pair` of two point sets.
+# The SPH benchmarks pass this `grid_nhs_pair` to TrixiParticles.jl
+# (see `DummySemidiscretization` below), so that neighbor loops specialized for it are
+# benchmarked, like the SIMD-vectorized neighbor loop on CPUs.
+# Benchmarks that call the neighbor loops of PointNeighbors.jl directly
+# (`benchmark_count_neighbors` and `benchmark_n_body`) don't support this wrapper.
+struct CombinedNHSWrapper{C} <: PointNeighbors.AbstractNeighborhoodSearch
+    combined::C
+end
+
+self_pair(nhs::CombinedNHSWrapper) = grid_nhs_pair(nhs.combined, 1, 1)
+sorting_grid(nhs::CombinedNHSWrapper) = sorting_grid(first(nhs.combined.searches))
+
+Base.ndims(nhs::CombinedNHSWrapper) = ndims(self_pair(nhs))
+
+function PointNeighbors.search_radius(nhs::CombinedNHSWrapper)
+    return PointNeighbors.search_radius(nhs.combined)
+end
+
+PointNeighbors.sorts_points(nhs::CombinedNHSWrapper) = sorts_points(self_pair(nhs))
+
+function PointNeighbors.point_permutation(nhs::CombinedNHSWrapper)
+    return point_permutation(self_pair(nhs))
+end
+
+function PointNeighbors.initialize!(nhs::CombinedNHSWrapper, x::AbstractMatrix,
+                                    y::AbstractMatrix; kwargs...)
+    initialize!(nhs.combined, 1, y; kwargs...)
+
+    return nhs
+end
+
+function PointNeighbors.update!(nhs::CombinedNHSWrapper, x::AbstractMatrix,
+                                y::AbstractMatrix; kwargs...)
+    update!(nhs.combined, 1, y; kwargs...)
+
+    return nhs
+end
+
+function PointNeighbors.copy_neighborhood_search(nhs::CombinedNHSWrapper,
+                                                 search_radius, n_points; kwargs...)
+    # The constructor of `CombinedGridNeighborhoodSearch` already calls
+    # `copy_neighborhood_search` on the passed NHS, so all we have to do is to pass
+    # the NHS of the combined NHS to its constructor.
+    combined = CombinedGridNeighborhoodSearch(first(nhs.combined.searches),
+                                              search_radius, (n_points,))
+    return CombinedNHSWrapper(combined)
+end
+
+# TrixiParticles.jl finds the neighbors with the `grid_nhs_pair` of the point set
+# with itself.
+function DummySemidiscretization(nhs::CombinedNHSWrapper, parallelization_backend,
+                                 integrate_tlsph)
+    return DummySemidiscretization(self_pair(nhs), parallelization_backend,
+                                   integrate_tlsph)
+end
+
+# In `benchmark_wcsph_rhs`, TrixiParticles.jl creates its own
+# `CombinedGridNeighborhoodSearch` from the template of the single point set.
+function semidiscretization_nhs_kwargs(nhs::CombinedNHSWrapper)
+    return (; neighborhood_search = first(nhs.combined.searches),
+            neighborhood_search_handler = TrixiParticles.CombinedNHSHandler)
+end
+
+function Adapt.adapt_structure(to, nhs::CombinedNHSWrapper)
+    return CombinedNHSWrapper(Adapt.adapt(to, nhs.combined))
 end

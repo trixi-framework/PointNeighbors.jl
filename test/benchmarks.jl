@@ -63,9 +63,10 @@
             @testset "Without displacement" begin
                 permutation = almost_sorted_permutation(coords, grid_nhs, 0)
 
-                # Without displacement, the points are sorted by cell.
+                # Without displacement, the points are sorted by cell
+                # in column-major order.
                 @test isperm(permutation)
-                @test issorted(cells(coords[:, permutation], grid_nhs))
+                @test issorted(cells(coords[:, permutation], grid_nhs), by = reverse)
             end
 
             @testset "With displacement" begin
@@ -76,7 +77,7 @@
                 # displaced coordinates, so they are not sorted by cell anymore.
                 # In 1D, the displacement doesn't change the order of the cells.
                 if NDIMS > 1
-                    @test !issorted(cells(coords[:, permutation], grid_nhs))
+                    @test !issorted(cells(coords[:, permutation], grid_nhs), by = reverse)
                 end
             end
 
@@ -119,6 +120,31 @@
                                                      search_radius_factor = 3.0f0)
             @trixi_test_nowarn run_benchmark_gpu(benchmark_wcsph, size, 2,
                                                  search_radius_factor = 3.0f0)
+        end
+
+        # A `CombinedGridNeighborhoodSearch` without sorting (see `CombinedNHSWrapper`).
+        grid_nhs = create_full_grid_neighborhood_search(size)
+        combined_grid_nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([grid_nhs]))
+
+        @testset verbose=true "`benchmark_wcsph` with sorting and combined NHS" begin
+            @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2)
+            @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2;
+                                                          combined = true)
+            @trixi_test_nowarn run_benchmark(benchmark_wcsph, size, 2, [combined_grid_nhs])
+        end
+
+        @testset verbose=true "`benchmark_wcsph_rhs`" begin
+            @trixi_test_nowarn run_benchmark_full_grid(benchmark_wcsph_rhs, size, 2)
+
+            # TODO Remove this condition once a TrixiParticles.jl version with
+            # particle sorting is released and the compat bounds are adjusted accordingly.
+            if isdefined(TrixiParticles, :ParticleSorting)
+                @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2)
+                @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2;
+                                                              combined = true)
+                @trixi_test_nowarn run_benchmark(benchmark_wcsph_rhs, size, 2,
+                                                 [combined_grid_nhs])
+            end
         end
 
         @testset verbose=true "`benchmark_tlsph`" begin
