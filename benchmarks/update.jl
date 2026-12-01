@@ -29,7 +29,30 @@ an update.
 """
 function benchmark_update_alternating(neighborhood_search, coordinates;
                                       parallelization_backend = default_backend(coordinates))
-    coordinates2 = copy(coordinates)
+    coordinates2 = perturbed_coordinates(coordinates, neighborhood_search,
+                                         parallelization_backend)
+
+    function update_alternating!(neighborhood_search, coordinates, coordinates2,
+                                 parallelization_backend)
+        # Update twice with two slightly different point clouds, which emulates
+        # how particles move between two RHS evaluations in a real simulation.
+        update!(neighborhood_search, coordinates, coordinates; parallelization_backend)
+        update!(neighborhood_search, coordinates, coordinates2; parallelization_backend)
+    end
+
+    result = @belapsed $update_alternating!($neighborhood_search, $coordinates,
+                                            $coordinates2, $parallelization_backend)
+
+    # Return average update time.
+    return 0.5 * result
+end
+
+# A copy of `coordinates` with a realistic perturbation for an update of the neighborhood
+# search in a simulation.
+function perturbed_coordinates(coordinates, neighborhood_search, parallelization_backend)
+    # `perturb!` only works on the CPU, so we perturb a copy on the CPU
+    # and move it to the device afterwards.
+    coordinates2 = copy(PointNeighbors.Adapt.adapt(Array, coordinates))
     # Perturb all coordinates with a standard deviation of
     # `perturbation_factor * search_radius`.
     # These factors were tuned for the (rotated) point clouds of `run_benchmark` with
@@ -46,16 +69,5 @@ function benchmark_update_alternating(neighborhood_search, coordinates;
     rng = Random.Xoshiro(1)
     perturb!(coordinates2,
              perturbation_factor * PointNeighbors.search_radius(neighborhood_search); rng)
-
-    function update_alternating!(neighborhood_search, coordinates, coordinates2,
-                                 parallelization_backend)
-        update!(neighborhood_search, coordinates, coordinates; parallelization_backend)
-        update!(neighborhood_search, coordinates, coordinates2; parallelization_backend)
-    end
-
-    result = @belapsed $update_alternating!($neighborhood_search, $coordinates,
-                                            $coordinates2, $parallelization_backend)
-
-    # Return average update time
-    return 0.5 * result
+    return PointNeighbors.Adapt.adapt(parallelization_backend, coordinates2)
 end
