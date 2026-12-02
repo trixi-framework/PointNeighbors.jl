@@ -266,8 +266,12 @@ function initialize_grid!(neighborhood_search::GridNeighborhoodSearch, y::Abstra
     return neighborhood_search
 end
 
+# Note that the incremental update works with a cell list that has been initialized
+# in parallel, since the order of the points within a cell does not matter.
+# This is required to initialize the neighborhood search on GPUs.
 function initialize_grid!(neighborhood_search::GridNeighborhoodSearch{<:Any,
-                                                                      ParallelUpdate},
+                                                                      <:Union{ParallelUpdate,
+                                                                              ParallelIncrementalUpdate}},
                           y::AbstractMatrix; parallelization_backend = default_backend(y),
                           eachindex_y = axes(y, 2))
     (; cell_list) = neighborhood_search

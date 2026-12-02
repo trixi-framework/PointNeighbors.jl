@@ -55,6 +55,56 @@ end
     @test_throws Exception update!(nhs_gpu, y, y2)
 end
 
+@testset verbose=true "Initialize on the GPU" begin
+    ELTYPE = supports_double_precision ? Float64 : Float32
+    search_radius = convert(ELTYPE, 2.5)
+    coords = convert.(ELTYPE, point_cloud((7, 6), search_radius, shuffle = true))
+    n_points = size(coords, 2)
+    coords_gpu = Adapt.adapt(parallelization_backend, coords)
+
+    min_corner = minimum(coords, dims = 2)
+    max_corner = maximum(coords, dims = 2)
+
+    n_neighbors_expected = [count(j -> sum(abs2, coords[:, i] - coords[:, j]) <=
+                                       search_radius^2, axes(coords, 2))
+                            for i in axes(coords, 2)]
+
+    function count_neighbors(nhs)
+        n_neighbors_gpu = Adapt.adapt(parallelization_backend, zeros(Int, n_points))
+        foreach_point(coords_gpu, coords_gpu, nhs) do point, neighbors
+            n_neighbors = mapreduce_neighbor((point, neighbor, pos_diff, distance) -> 1,
+                                             +, neighbors; init = 0)
+            @inbounds n_neighbors_gpu[point] = n_neighbors
+        end
+
+        return Array(n_neighbors_gpu)
+    end
+
+    # All update strategies that work on GPUs.
+    cell_list = FullGridCellList(; min_corner, max_corner, search_radius)
+    update_strategies = (ParallelUpdate(), ParallelIncrementalUpdate())
+    @testset "$(nameof(typeof(update_strategy)))" for update_strategy in update_strategies
+        nhs = GridNeighborhoodSearch{2}(; search_radius, n_points, cell_list,
+                                        update_strategy)
+        nhs_gpu = Adapt.adapt(parallelization_backend, nhs)
+
+        initialize!(nhs_gpu, coords_gpu, coords_gpu; parallelization_backend)
+        @test count_neighbors(nhs_gpu) == n_neighbors_expected
+    end
+
+    # Copying a neighborhood search on the GPU creates a neighborhood search without data
+    # on the CPU, which can then be moved to the GPU and initialized there.
+    nhs = GridNeighborhoodSearch{2}(; search_radius, n_points, cell_list)
+    nhs_gpu = Adapt.adapt(parallelization_backend, nhs)
+    initialize!(nhs_gpu, coords_gpu, coords_gpu; parallelization_backend)
+
+    nhs_copy = copy_neighborhood_search(nhs_gpu, search_radius, n_points)
+    @test nhs_copy.cell_list.cells.backend isa Array
+    nhs_copy_gpu = Adapt.adapt(parallelization_backend, nhs_copy)
+    initialize!(nhs_copy_gpu, coords_gpu, coords_gpu; parallelization_backend)
+    @test count_neighbors(nhs_copy_gpu) == n_neighbors_expected
+end
+
 @testset verbose=true "`SortingGridNeighborhoodSearch`" begin
     ELTYPE = supports_double_precision ? Float64 : Float32
     search_radius = convert(ELTYPE, 2.5)
