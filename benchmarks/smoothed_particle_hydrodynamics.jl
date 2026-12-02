@@ -2,6 +2,7 @@ using PointNeighbors
 using PointNeighbors.Adapt
 using TrixiParticles
 using BenchmarkTools
+using Random
 
 # Create a dummy semidiscretization type to be able to use a specific neighborhood search
 struct DummySemidiscretization{N, P, IT}
@@ -34,6 +35,18 @@ end
     return semi.neighborhood_search
 end
 
+# Wrap an integration array (`v`, `u` or `dv`) like `wrap_v` and `wrap_u` of
+# TrixiParticles.jl do. On CPUs, this is a `PtrArray` with the number of variables as
+# a static size, so the benchmark measures the same code as a simulation.
+# With a plain `Matrix`, the interaction is about 8% slower and varies by up to 17%
+# between Julia processes for unknown reasons.
+# The `PtrArray` does not keep `array` alive, so the caller has to preserve `array`
+# with `GC.@preserve`. On GPUs, `wrap_array` returns a reshaped array.
+function wrap_integration_array(array)
+    n_variables = TrixiParticles.StaticInt(size(array, 1))
+    return TrixiParticles.wrap_array(array, 1:length(array), (n_variables, size(array, 2)))
+end
+
 """
     benchmark_wcsph(neighborhood_search, coordinates;
                     parallelization_backend = default_backend(coordinates))
@@ -41,23 +54,146 @@ end
 A benchmark of the right-hand side of a full real-life Weakly Compressible
 Smoothed Particle Hydrodynamics (WCSPH) simulation with TrixiParticles.jl.
 This method is used to simulate an incompressible fluid.
+
+When the neighborhood search sorts the points (see `PointNeighbors.sorts_points`),
+the interaction is computed on the particles sorted by this neighborhood search.
+Neither the update of the neighborhood search nor the sorting is included.
+See [`benchmark_wcsph_rhs`](@ref) for a benchmark including both.
 """
 function benchmark_wcsph(neighborhood_search, coordinates;
                          parallelization_backend = default_backend(coordinates))
+    if PointNeighbors.sorts_points(neighborhood_search)
+        # The neighbors are found in the points reordered with this permutation.
+        permutation = PointNeighbors.point_permutation(neighborhood_search)
+        coordinates = coordinates[:, permutation]
+    end
+
+    fluid_system, fluid = setup_wcsph(neighborhood_search, coordinates)
+    system = Adapt.adapt(parallelization_backend, fluid_system)
+
+    v_array = Adapt.adapt(parallelization_backend,
+                          vcat(fluid.velocity, fluid.density'))
+    u_array = Adapt.adapt(parallelization_backend, fluid.coordinates)
+    dv_array = zero(v_array)
+
+    # Remove unnecessary data structures that are only used for initialization.
+    nhs = PointNeighbors.freeze_neighborhood_search(neighborhood_search)
+
+    semi = DummySemidiscretization(nhs, parallelization_backend, true)
+
+    GC.@preserve v_array u_array dv_array begin
+        v = wrap_integration_array(v_array)
+        u = wrap_integration_array(u_array)
+        dv = wrap_integration_array(dv_array)
+
+        # Initialize the system.
+        TrixiParticles.initialize!(system, semi)
+        TrixiParticles.compute_pressure!(system, v, semi)
+
+        runtime = @belapsed TrixiParticles.interact!($dv, $v, $u, $v, $u, $system, $system,
+                                                     $semi)
+    end
+
+    return runtime
+end
+
+"""
+    benchmark_wcsph_rhs(neighborhood_search, coordinates;
+                        parallelization_backend = default_backend(coordinates))
+
+A benchmark of the full right-hand side (`kick!` and `drift!`) of a WCSPH simulation with
+TrixiParticles.jl, including all work that TrixiParticles.jl does in every stage of
+the time integration in addition to the interaction of [`benchmark_wcsph`](@ref),
+most importantly:
+- Update the neighborhood search with coordinates that alternate between two differently
+  perturbed point clouds like in [`benchmark_update_alternating`](@ref).
+  This emulates the how particles move between two evaluations of the right-hand side
+  in a real simulation.
+- If the neighborhood search sorts the points (see `PointNeighbors.sorts_points`),
+  sort the particles and copy the integration arrays to and from the sorted order.
+
+TrixiParticles.jl creates its own neighborhood search with `neighborhood_search` as
+template and chooses the neighborhood search handler, except for a
+[`CombinedNHSWrapper`](@ref), which uses the `CombinedNHSHandler`.
+
+The runtime of this benchmark minus the runtimes of [`benchmark_update_alternating`](@ref)
+and [`benchmark_wcsph`](@ref) is the overhead of the sorting (if any) and of the remaining
+work of the right-hand side, like computing the pressure.
+"""
+function benchmark_wcsph_rhs(neighborhood_search, coordinates;
+                             parallelization_backend = default_backend(coordinates))
+    # TODO Remove this check once a TrixiParticles.jl version with particle sorting is
+    # released and the compat bounds are adjusted accordingly.
+    if PointNeighbors.sorts_points(neighborhood_search) &&
+       !isdefined(TrixiParticles, :ParticleSorting)
+        throw(ArgumentError("this version of TrixiParticles.jl doesn't support " *
+                            "neighborhood searches that sort the points"))
+    end
+
+    fluid_system, _ = setup_wcsph(neighborhood_search, coordinates)
+    semi = Semidiscretization(fluid_system; parallelization_backend,
+                              semidiscretization_nhs_kwargs(neighborhood_search)...)
+    ode = semidiscretize(semi, (0.0, 1.0))
+    v_ode, u_ode = ode.u0.x
+    dv_ode = similar(v_ode)
+    du_ode = similar(u_ode)
+
+    # The coordinates of the integration array `u_ode`, perturbed like in
+    # `benchmark_update_alternating`.
+    u_matrix = reshape(Array(u_ode), ndims(neighborhood_search), :)
+    u2_ode = similar(u_ode)
+    # Perturb on the CPU and copy directly into `u2_ode` to avoid a temporary copy
+    # on the device.
+    copyto!(u2_ode, vec(perturbed_coordinates(u_matrix, neighborhood_search,
+                                              default_backend(u_matrix))))
+
+    (; f1, f2) = ode.f
+    function rhs!(dv_ode, du_ode, v_ode, u_ode, p)
+        f1(dv_ode, v_ode, u_ode, p, 0.0) # `kick!`
+        f2(du_ode, v_ode, u_ode, p, 0.0) # `drift!`
+    end
+
+    function rhs_alternating!(dv_ode, du_ode, v_ode, u_ode, u2_ode, p)
+        # Compute the right-hand side twice with two slightly different point clouds,
+        # which emulates how particles move between two RHS evaluations
+        # in a real simulation.
+        rhs!(dv_ode, du_ode, v_ode, u_ode, p)
+        rhs!(dv_ode, du_ode, v_ode, u2_ode, p)
+    end
+
+    runtime = @belapsed $rhs_alternating!($dv_ode, $du_ode, $v_ode, $u_ode, $u2_ode,
+                                          $(ode.p))
+
+    # Return the average runtime of one right-hand side.
+    return 0.5 * runtime
+end
+
+# Keyword arguments for the `Semidiscretization` to use `neighborhood_search` as template.
+semidiscretization_nhs_kwargs(neighborhood_search) = (; neighborhood_search)
+
+# Create the WCSPH system on the CPU.
+function setup_wcsph(neighborhood_search, coordinates)
     # System initialization has to happen on the CPU
     coordinates_cpu = PointNeighbors.Adapt.adapt(Array, coordinates)
 
     search_radius = PointNeighbors.search_radius(neighborhood_search)
     ELTYPE = typeof(search_radius)
     density = convert(ELTYPE, 1000.0)
-    particle_spacing = PointNeighbors.search_radius(neighborhood_search) / 3
+    particle_spacing = search_radius / 3
     fluid = InitialCondition(; coordinates = coordinates_cpu, density,
                              mass = convert(ELTYPE, 0.1) * particle_spacing,
                              particle_spacing)
 
+    # Use the same perturbation every time to make comparisons fair and reproducible.
+    rng = Random.Xoshiro(1)
+
+    # Perturb the initial velocity so that approaching particle pairs exercise the
+    # `vr < 0` branch of ArtificialViscosityMonaghan.
+    fluid.velocity .+= convert(ELTYPE, 1.0e-3) .* randn(rng, ELTYPE, size(fluid.velocity))
+
     # Make sure that the computed forces are not all zero
     for i in eachindex(fluid.density)
-        fluid.density[i] += rand(eltype(fluid.density))
+        fluid.density[i] += randn(rng, eltype(fluid.density))
     end
 
     sound_speed = convert(ELTYPE, 10.0)
@@ -69,7 +205,7 @@ function benchmark_wcsph(neighborhood_search, coordinates;
     density_diffusion = DensityDiffusionMolteniColagrossi(delta = convert(ELTYPE, 0.1))
 
     # Compact support == 2 * smoothing length for these kernels
-    smoothing_length = PointNeighbors.search_radius(neighborhood_search) / 2
+    smoothing_length = search_radius / 2
     if ndims(neighborhood_search) == 1
         smoothing_kernel = SchoenbergCubicSplineKernel{1}()
     else
@@ -82,23 +218,7 @@ function benchmark_wcsph(neighborhood_search, coordinates;
                                                smoothing_length, viscosity,
                                                density_diffusion)
 
-    system = Adapt.adapt(parallelization_backend, fluid_system)
-
-    # Remove unnecessary data structures that are only used for initialization
-    nhs = PointNeighbors.freeze_neighborhood_search(neighborhood_search)
-
-    semi = DummySemidiscretization(nhs, parallelization_backend, true)
-
-    v = Adapt.adapt(parallelization_backend,
-                    vcat(fluid.velocity, fluid.density'))
-    u = Adapt.adapt(parallelization_backend, fluid.coordinates)
-    dv = zero(v)
-
-    # Initialize the system
-    TrixiParticles.initialize!(system, semi)
-    TrixiParticles.compute_pressure!(system, v, semi)
-
-    return @belapsed TrixiParticles.interact!($dv, $v, $u, $v, $u, $system, $system, $semi)
+    return fluid_system, fluid
 end
 
 """
@@ -115,10 +235,18 @@ The right-hand side of the TLSPH equations consists of two main parts:
 """
 function benchmark_tlsph(neighborhood_search, coordinates;
                          parallelization_backend = default_backend(coordinates))
-    (dv, v, system,
+    (dv_array, v_array, system,
      semi) = setup_tlsph(neighborhood_search, coordinates, parallelization_backend)
 
-    return @belapsed TrixiParticles.interact_structure_structure!($dv, $v, $system, $semi)
+    GC.@preserve v_array dv_array begin
+        v = wrap_integration_array(v_array)
+        dv = wrap_integration_array(dv_array)
+
+        runtime = @belapsed TrixiParticles.interact_structure_structure!($dv, $v, $system,
+                                                                         $semi)
+    end
+
+    return runtime
 end
 
 """
