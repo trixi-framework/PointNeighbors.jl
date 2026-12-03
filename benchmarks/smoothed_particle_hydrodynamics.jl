@@ -51,9 +51,12 @@ end
     benchmark_wcsph(neighborhood_search, coordinates;
                     parallelization_backend = default_backend(coordinates))
 
-A benchmark of the right-hand side of a full real-life Weakly Compressible
-Smoothed Particle Hydrodynamics (WCSPH) simulation with TrixiParticles.jl.
-This method is used to simulate an incompressible fluid.
+A benchmark of the fluid-fluid interaction of a synthetic Weakly Compressible
+Smoothed Particle Hydrodynamics (WCSPH) setup with TrixiParticles.jl.
+
+Only the fluid-fluid force computation kernel is timed, after the pressure is computed.
+The full right-hand side of a simulation additionally resets the derivatives, updates
+the systems and the neighborhood search, and adds source terms.
 """
 function benchmark_wcsph(neighborhood_search, coordinates;
                          parallelization_backend = default_backend(coordinates))
@@ -134,13 +137,13 @@ end
     benchmark_tlsph(neighborhood_search, coordinates;
                     parallelization_backend = default_backend(coordinates))
 
-A benchmark of the interaction forces of a full real-life Total Lagrangian
-Smoothed Particle Hydrodynamics (TLSPH) simulation with TrixiParticles.jl.
-This method is used to simulate an elastic structure.
+A benchmark of the internal forces of a synthetic Total Lagrangian
+Smoothed Particle Hydrodynamics (TLSPH) structure with TrixiParticles.jl.
+TLSPH is used to simulate elastic structures.
 
 The right-hand side of the TLSPH equations consists of two main parts:
 - The deformation gradient ([`benchmark_tlsph_deformation_grad`](@ref)).
-- The interaction forces ([`benchmark_tlsph`](@ref)).
+- The internal forces ([`benchmark_tlsph`](@ref)).
 """
 function benchmark_tlsph(neighborhood_search, coordinates;
                          parallelization_backend = default_backend(coordinates))
@@ -162,13 +165,13 @@ end
     benchmark_tlsph_deformation_grad(neighborhood_search, coordinates;
                                      parallelization_backend = default_backend(coordinates))
 
-A benchmark of the deformation gradient computation of a full real-life Total Lagrangian
-Smoothed Particle Hydrodynamics (TLSPH) simulation with TrixiParticles.jl.
-This method is used to simulate an elastic structure.
+A benchmark of the deformation gradient computation of a synthetic Total Lagrangian
+Smoothed Particle Hydrodynamics (TLSPH) structure with TrixiParticles.jl.
+TLSPH is used to simulate elastic structures.
 
 The right-hand side of the TLSPH equations consists of two main parts:
 - The deformation gradient ([`benchmark_tlsph_deformation_grad`](@ref)).
-- The interaction forces ([`benchmark_tlsph`](@ref)).
+- The internal forces ([`benchmark_tlsph`](@ref)).
 """
 function benchmark_tlsph_deformation_grad(neighborhood_search, coordinates;
                                           parallelization_backend = default_backend(coordinates))

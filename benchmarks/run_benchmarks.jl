@@ -79,11 +79,7 @@ function run_benchmark(benchmark, n_points_per_dimension, iterations, neighborho
         throw(ArgumentError("`search_radius_factor` must be a finite, positive float"))
     end
 
-    # Multiply number of points in each iteration (roughly) by this factor
-    scaling_factor = 4
-    per_dimension_factor = scaling_factor^(1 / length(n_points_per_dimension))
-    sizes = [round.(Int, n_points_per_dimension .* per_dimension_factor^(iter - 1))
-             for iter in 1:iterations]
+    sizes = refinement_sizes(n_points_per_dimension, iterations)
 
     n_particles_vec = prod.(sizes)
     times = zeros(iterations, length(neighborhood_searches))
@@ -177,8 +173,7 @@ run_benchmark_default(benchmark_n_body, (10, 10), 3)
 function run_benchmark_default(benchmark, n_points_per_dimension, iterations;
                                max_neighbors = 128, kwargs...)
     NDIMS = length(n_points_per_dimension)
-    domain_size = point_cloud_size(n_points_per_dimension; rotation_angle = 10)
-    max_corner = Float32.(domain_size ./ maximum(domain_size))
+    max_corner = benchmark_max_corner(n_points_per_dimension, iterations)
     min_corner = zero(max_corner)
 
     neighborhood_searches = [
@@ -216,6 +211,11 @@ implementations:
                             `(10, 10, 10)` for a 3D benchmark.
 - `iterations`:             Number of refinement iterations
 
+Note that the default `parallelization_backend = PolyesterBackend()` runs the benchmark
+on the CPU. Pass a GPU backend like `CUDABackend()` to run it on the GPU.
+Use a `search_radius_factor` of type `Float32` (`search_radius_factor = 3.0f0` to match
+the default) to run in single precision.
+
 # Keywords
 - `max_neighbors = 128`: Maximum neighbor-list capacity for the precomputed neighborhood
                          search. This needs to be increased for a larger
@@ -226,16 +226,17 @@ See [`run_benchmark`](@ref) for a list of additional available keywords.
 
 # Examples
 ```julia
-using PointNeighbors
+using PointNeighbors, CUDA
 include(joinpath(pkgdir(PointNeighbors), "benchmarks", "benchmarks.jl"));
 
-run_benchmark_gpu(benchmark_n_body, (10, 10), 3)
+run_benchmark_gpu(benchmark_n_body, (10, 10), 3; parallelization_backend = CUDABackend(),
+                  search_radius_factor = 3.0f0)
 ```
 """
 function run_benchmark_gpu(benchmark, n_points_per_dimension, iterations;
                            parallelization_backend = PolyesterBackend(),
                            max_neighbors = 128, kwargs...)
-    grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension)
+    grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension, iterations)
     precomputed_nhs = create_precomputed_neighborhood_search(grid_nhs,
                                                              parallelization_backend;
                                                              max_neighbors)
@@ -279,7 +280,8 @@ run_benchmark_full_grid(benchmark_n_body, (10, 10), 3)
 """
 function run_benchmark_full_grid(benchmark, n_points_per_dimension, iterations;
                                  parallelization_backend = PolyesterBackend(), kwargs...)
-    neighborhood_searches = (create_full_grid_neighborhood_search(n_points_per_dimension),)
+    grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension, iterations)
+    neighborhood_searches = (grid_nhs,)
 
     names = ["GridNeighborhoodSearch with FullGridCellList";;]
 
@@ -325,7 +327,7 @@ run_benchmark_precomputed(benchmark_n_body, (10, 10), 3)
 function run_benchmark_precomputed(benchmark, n_points_per_dimension, iterations;
                                    parallelization_backend = PolyesterBackend(),
                                    max_neighbors = 128, kwargs...)
-    grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension)
+    grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension, iterations)
     precomputed_nhs = create_precomputed_neighborhood_search(grid_nhs,
                                                              parallelization_backend;
                                                              max_neighbors)
@@ -346,10 +348,15 @@ Benchmark [`benchmark_update_alternating`](@ref) with the update strategies
 [`SemiParallelUpdate`](@ref), as well as with a [`PrecomputedNeighborhoodSearch`](@ref)
 using [`ParallelUpdate`](@ref) internally.
 
-The benchmark alternates between two perturbed point clouds. Approximately 0.4% of the
-particles change cells between them, representative of an SPH update. This fraction is
-not relevant for [`ParallelUpdate`](@ref), which reinitializes all particles on every
-update.
+The benchmark alternates between two perturbed point clouds. In 2D and 3D with the
+default `search_radius_factor = 3.0`, approximately 0.4% of the particles change cells
+between them, representative of an SPH update (see
+[`benchmark_update_alternating`](@ref)). This fraction is not relevant for
+[`ParallelUpdate`](@ref), which reinitializes all particles on every update.
+
+This runner is CPU-only, since [`ParallelIncrementalUpdate`](@ref) and
+[`SemiParallelUpdate`](@ref) are not available on GPUs. Use [`run_benchmark_gpu`](@ref)
+with [`benchmark_update_alternating`](@ref) to benchmark updates on GPUs.
 
 Returns `(n_particles_vec, times)` as described for [`run_benchmark`](@ref).
 
@@ -378,11 +385,17 @@ run_benchmark_updates((10, 10, 10), 3)
 function run_benchmark_updates(n_points_per_dimension, iterations;
                                parallelization_backend = PolyesterBackend(),
                                max_neighbors = 128, kwargs...)
-    parallel = create_full_grid_neighborhood_search(n_points_per_dimension;
+    if parallelization_backend isa PointNeighbors.KernelAbstractions.GPU
+        throw(ArgumentError("`ParallelIncrementalUpdate` and `SemiParallelUpdate` are " *
+                            "not available on GPUs"))
+    end
+
+    parallel = create_full_grid_neighborhood_search(n_points_per_dimension, iterations;
                                                     update_strategy = ParallelUpdate())
-    parallel_incremental = create_full_grid_neighborhood_search(n_points_per_dimension;
+    parallel_incremental = create_full_grid_neighborhood_search(n_points_per_dimension,
+                                                                iterations;
                                                                 update_strategy = ParallelIncrementalUpdate())
-    semi_parallel = create_full_grid_neighborhood_search(n_points_per_dimension;
+    semi_parallel = create_full_grid_neighborhood_search(n_points_per_dimension, iterations;
                                                          update_strategy = SemiParallelUpdate())
     precomputed_nhs = create_precomputed_neighborhood_search(parallel,
                                                              parallelization_backend;
@@ -398,16 +411,38 @@ function run_benchmark_updates(n_points_per_dimension, iterations;
                   neighborhood_searches; names, parallelization_backend, kwargs...)
 end
 
-function create_full_grid_neighborhood_search(n_points_per_dimension;
+function create_full_grid_neighborhood_search(n_points_per_dimension, iterations;
                                               update_strategy = ParallelUpdate())
     NDIMS = length(n_points_per_dimension)
 
-    domain_size = point_cloud_size(n_points_per_dimension; rotation_angle = 10)
-    max_corner = Float32.(domain_size ./ maximum(domain_size))
+    max_corner = benchmark_max_corner(n_points_per_dimension, iterations)
     min_corner = zero(max_corner)
     cell_list = FullGridCellList(; search_radius = 0.0f0, min_corner, max_corner)
     return GridNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0, cell_list,
                                          update_strategy)
+end
+
+# Number of points per dimension in each refinement iteration of `run_benchmark`.
+function refinement_sizes(n_points_per_dimension, iterations)
+    # Multiply number of points in each iteration (roughly) by this factor.
+    scaling_factor = 4
+    per_dimension_factor = scaling_factor^(1 / length(n_points_per_dimension))
+
+    return [round.(Int, n_points_per_dimension .* per_dimension_factor^(iter - 1))
+            for iter in 1:iterations]
+end
+
+# Bounding box of all normalized point clouds of `run_benchmark` with a margin of one
+# point spacing for the perturbation.
+function benchmark_max_corner(n_points_per_dimension, iterations)
+    corners = map(refinement_sizes(n_points_per_dimension, iterations)) do size
+        extent = point_cloud_size(size; rotation_angle = 10)
+
+        # Apply the same normalization as in `run_benchmark`.
+        return (extent .+ 1) ./ (maximum(extent) + 1)
+    end
+
+    return Float32.(reduce((a, b) -> max.(a, b), corners))
 end
 
 function create_precomputed_neighborhood_search(grid_nhs, parallelization_backend;
@@ -434,6 +469,9 @@ function almost_sorted_permutation(coordinates, nhs, sort_displacement)
     grid_nhs = sorting_grid(nhs)
     # [`displacement`, `displacement`, `displacement`] has the desired length.
     displacement = sort_displacement * PointNeighbors.search_radius(nhs) / sqrt(NDIMS)
+    # Convert to the element type of `coordinates`, so that the cells are computed
+    # in the same precision as in the neighborhood search.
+    displacement = convert(eltype(coordinates), displacement)
 
     cell_coords = map(axes(coordinates, 2)) do point
         point_coords = PointNeighbors.extract_svector(coordinates, Val(NDIMS), point)
@@ -444,7 +482,7 @@ function almost_sorted_permutation(coordinates, nhs, sort_displacement)
 end
 
 sorting_grid(nhs::GridNeighborhoodSearch) = nhs
-sorting_grid(nhs::PrecomputedNeighborhoodSearch) = nhs.neighborhood_search
+sorting_grid(nhs::PrecomputedNeighborhoodSearch) = sorting_grid(nhs.neighborhood_search)
 
 function sorting_grid(nhs)
     # For other NHS implementations (currently only `TrivialNeighborhoodSearch`),

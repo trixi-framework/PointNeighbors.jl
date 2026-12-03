@@ -86,12 +86,30 @@
                                                                    n_points)
             trivial_nhs = TrivialNeighborhoodSearch{NDIMS}(; search_radius,
                                                            eachpoint = 1:n_points)
-            @testset "$(nameof(typeof(nhs)))" for nhs in (precomputed_nhs, trivial_nhs)
+            # A `PrecomputedNeighborhoodSearch` with an update NHS without a grid.
+            precomputed_trivial_nhs = PrecomputedNeighborhoodSearch{NDIMS}(; search_radius,
+                                                                           n_points,
+                                                                           update_neighborhood_search = trivial_nhs)
+            @testset "$(nameof(typeof(nhs)))" for nhs in (precomputed_nhs, trivial_nhs,
+                                                          precomputed_trivial_nhs)
                 for sort_displacement in (0, 0.3)
                     @test almost_sorted_permutation(coords, nhs, sort_displacement) ==
                           almost_sorted_permutation(coords, grid_nhs, sort_displacement)
                 end
             end
+        end
+
+        @testset "Float32 Cell Boundary" begin
+            # In Float32, `1.5f0` is in cell 5 and `prevfloat(1.5f0)` is in cell 4.
+            # In Float64, both points are in cell 4, so a Float64 sorting keeps the order.
+            search_radius = 0.3f0
+            coords = [1.5f0 prevfloat(1.5f0)]
+            grid_nhs = GridNeighborhoodSearch{1}(; search_radius, n_points = 2)
+            cells = [PointNeighbors.cell_coords(SVector(x), grid_nhs) for x in vec(coords)]
+            @test cells == [(5,), (4,)]
+
+            # Without displacement, the points must be sorted by their Float32 cells.
+            @test almost_sorted_permutation(coords, grid_nhs, 0) == [2, 1]
         end
     end
 
