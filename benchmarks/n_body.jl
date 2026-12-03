@@ -42,8 +42,9 @@ function benchmark_n_body(neighborhood_search, coordinates_;
 
         foreach_point_neighbor(coordinates, coordinates, neighborhood_search;
                                parallelization_backend) do i, j, pos_diff, distance
-            # Only consider particles with a distance > 0
-            distance < sqrt(eps(ELTYPE)) && return
+            # Only consider particles with a distance > 0.
+            # Using `ELTYPE` here doesn't work in a GPU kernel.
+            distance < sqrt(eps(typeof(distance))) && return
 
             dv_ = -G * mass[j] * pos_diff / distance^3
 
