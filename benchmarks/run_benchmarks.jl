@@ -173,7 +173,7 @@ run_benchmark_default(benchmark_n_body, (10, 10), 3)
 function run_benchmark_default(benchmark, n_points_per_dimension, iterations;
                                max_neighbors = 128, kwargs...)
     NDIMS = length(n_points_per_dimension)
-    max_corner = benchmark_max_corner(n_points_per_dimension, iterations)
+    max_corner = refinement_max_corner(n_points_per_dimension, iterations)
     min_corner = zero(max_corner)
 
     neighborhood_searches = [
@@ -415,7 +415,7 @@ function create_full_grid_neighborhood_search(n_points_per_dimension, iterations
                                               update_strategy = ParallelUpdate())
     NDIMS = length(n_points_per_dimension)
 
-    max_corner = benchmark_max_corner(n_points_per_dimension, iterations)
+    max_corner = refinement_max_corner(n_points_per_dimension, iterations)
     min_corner = zero(max_corner)
     cell_list = FullGridCellList(; search_radius = 0.0f0, min_corner, max_corner)
     return GridNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0, cell_list,
@@ -434,7 +434,7 @@ end
 
 # Bounding box of all normalized point clouds of `run_benchmark` with a margin of one
 # point spacing for the perturbation.
-function benchmark_max_corner(n_points_per_dimension, iterations)
+function refinement_max_corner(n_points_per_dimension, iterations)
     corners = map(refinement_sizes(n_points_per_dimension, iterations)) do size
         extent = point_cloud_size(size; rotation_angle = 10)
 
