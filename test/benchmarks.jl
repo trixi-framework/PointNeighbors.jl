@@ -91,7 +91,7 @@
                                                                            n_points,
                                                                            update_neighborhood_search = trivial_nhs)
             @testset "$(nameof(typeof(nhs)))" for nhs in (precomputed_nhs, trivial_nhs,
-                                                          precomputed_trivial_nhs)
+                                                   precomputed_trivial_nhs)
                 for sort_displacement in (0, 0.3)
                     @test almost_sorted_permutation(coords, nhs, sort_displacement) ==
                           almost_sorted_permutation(coords, grid_nhs, sort_displacement)
