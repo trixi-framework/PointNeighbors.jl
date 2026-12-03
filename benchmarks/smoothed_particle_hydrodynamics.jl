@@ -168,6 +168,24 @@ function benchmark_wcsph_rhs(neighborhood_search, coordinates;
     return 0.5 * runtime
 end
 
+# Create and initialize the coordinates and the neighborhood search of `benchmark_wcsph_rhs`
+# on the CPU. This benchmark only uses the coordinates on the CPU and the NHS as template,
+# which TrixiParticles.jl moves to the device itself.
+# Running `run_benchmark` on the CPU avoids wasting GPU memory in `run_benchmark`
+# and makes a 400^3 mixed-precision benchmark fit on a 20 GB GPU.
+function run_benchmark(benchmark::typeof(benchmark_wcsph_rhs), n_points_per_dimension,
+                       iterations, neighborhood_searches;
+                       parallelization_backend = PolyesterBackend(), kwargs...)
+    # Run the benchmark with `parallelization_backend`, but let `run_benchmark` create
+    # the inputs on the CPU.
+    function benchmark_(neighborhood_search, coordinates; _...)
+        return benchmark(neighborhood_search, coordinates; parallelization_backend)
+    end
+    return run_benchmark(benchmark_, n_points_per_dimension, iterations,
+                         neighborhood_searches;
+                         parallelization_backend = PolyesterBackend(), kwargs...)
+end
+
 # Keyword arguments for the `Semidiscretization` to use `neighborhood_search` as template.
 semidiscretization_nhs_kwargs(neighborhood_search) = (; neighborhood_search)
 
