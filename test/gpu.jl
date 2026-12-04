@@ -52,3 +52,32 @@ end
     y2 = to_gpu(fill(5.5f0, 2, 10))
     @test_throws Exception update!(nhs_gpu, y, y2)
 end
+
+# Smoke test for the GPU benchmarks.
+@testset verbose=true "Benchmarks" begin
+    include("../benchmarks/benchmarks.jl")
+
+    search_radius_factor = supports_double_precision ? 3.0 : 3.0f0
+
+    # Only test the workloads of this package. The SPH workloads are TrixiParticles.jl code.
+    benchmarks = (benchmark_count_neighbors, benchmark_n_body, benchmark_update_alternating)
+
+    # Reduce the time budget of `@belapsed`, since we only test that the benchmarks run.
+    seconds = BenchmarkTools.DEFAULT_PARAMETERS.seconds
+    BenchmarkTools.DEFAULT_PARAMETERS.seconds = 0.1
+
+    try
+        @testset verbose=true "$(length(size))D" for size in [(10, 10), (5, 5, 5)]
+            @testset "$(nameof(benchmark))" for benchmark in benchmarks
+                @trixi_test_nowarn run_benchmark_gpu(benchmark, size, 1;
+                                                     parallelization_backend,
+                                                     search_radius_factor)
+            end
+        end
+    finally
+        BenchmarkTools.DEFAULT_PARAMETERS.seconds = seconds
+    end
+
+    # The incremental update strategies are not available on GPUs.
+    @test_throws ArgumentError run_benchmark_updates((10, 10), 1; parallelization_backend)
+end
