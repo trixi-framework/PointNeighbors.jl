@@ -288,25 +288,22 @@ function run_benchmark_full_grid(benchmark, n_points_per_dimension, iterations;
 end
 
 """
-    run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations;
-                               combined = true, kwargs...)
+    run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations; kwargs...)
 
 Shortcut to call [`run_benchmark`](@ref) with a `SortingGridNeighborhoodSearch`,
 which sorts the points by cell in every update.
 Use this function with [`benchmark_wcsph`](@ref), [`benchmark_wcsph_rhs`](@ref) or
 [`benchmark_update_alternating`](@ref).
 
+The neighborhood search is wrapped in a `CombinedGridNeighborhoodSearch` with a single
+point set (see `CombinedNHSWrapper`), like TrixiParticles.jl uses for a simulation with
+a single system. This enables all optimizations of TrixiParticles.jl.
+
 # Arguments
 See [`run_benchmark_full_grid`](@ref).
 
 # Keywords
-- `combined = true`: Wrap the neighborhood search in a `CombinedGridNeighborhoodSearch`
-                     with a single point set (see `CombinedNHSWrapper`), like
-                     TrixiParticles.jl uses for a simulation with a single system.
-                     `combined = true` enables all optimizations of TrixiParticles.jl,
-                     like the SIMD-vectorized neighbor loop on CPUs.
-
-See [`run_benchmark`](@ref) for a list of additional available keywords.
+See [`run_benchmark`](@ref) for a list of available keywords.
 
 # Examples
 ```julia
@@ -318,19 +315,15 @@ run_benchmark_sorting_grid(benchmark_wcsph_rhs, (10, 10), 3)
 """
 function run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations;
                                     parallelization_backend = PolyesterBackend(),
-                                    combined = true, kwargs...)
+                                    kwargs...)
     NDIMS = length(n_points_per_dimension)
     domain_size = point_cloud_size(n_points_per_dimension; rotation_angle = 10)
     max_corner = Float32.(domain_size ./ maximum(domain_size))
     min_corner = zero(max_corner)
-    nhs = SortingGridNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0, min_corner,
-                                               max_corner)
-    name = "SortingGridNeighborhoodSearch"
-
-    if combined
-        nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([nhs]))
-        name = "CombinedGridNeighborhoodSearch of " * name
-    end
+    sorting_nhs = SortingGridNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0, min_corner,
+                                                       max_corner)
+    nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([sorting_nhs]))
+    name = "CombinedGridNeighborhoodSearch of SortingGridNeighborhoodSearch"
 
     run_benchmark(benchmark, n_points_per_dimension, iterations, (nhs,);
                   names = [name;;], parallelization_backend, kwargs...)

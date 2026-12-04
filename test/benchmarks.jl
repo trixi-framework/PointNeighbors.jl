@@ -128,8 +128,6 @@
 
         @testset verbose=true "`benchmark_wcsph` with sorting and combined NHS" begin
             @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2)
-            @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2;
-                                                          combined = true)
             @trixi_test_nowarn run_benchmark(benchmark_wcsph, size, 2, [combined_grid_nhs])
         end
 
@@ -140,8 +138,6 @@
             # particle sorting is released and the compat bounds are adjusted accordingly.
             if isdefined(TrixiParticles, :ParticleSorting)
                 @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2)
-                @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2;
-                                                              combined = true)
                 @trixi_test_nowarn run_benchmark(benchmark_wcsph_rhs, size, 2,
                                                  [combined_grid_nhs])
             end
