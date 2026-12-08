@@ -1,0 +1,391 @@
+# Element types of `SIMDReal`, for which SIMD loads, gathers and arithmetic are efficient.
+const SIMDScalar = Union{Float32, Float64, Int32, Int64, UInt32, UInt64}
+
+# TODO does this work with `foreach_point_neighbor`?
+"""
+    SIMDReal{N, T} <: Real
+
+Type wrapper for making a `SIMD.Vec` (of SIMD.jl) of `N` values of type `T`
+behave like a `Real`.
+`T` must be one of `Float32`, `Float64`, `Int32`, `Int64`, `UInt32` and `UInt64`.
+
+When `simd` is activated for [`foreach_point`](@ref) and a SIMD-compatible neighborhood
+search implementation is used (see the docs of `foreach_point` for details),
+[`mapreduce_neighbor`](@ref) and [`foreach_neighbor`](@ref) pass particle values as `SIMDReal`
+instead of real numbers and particle indices as [`SIMDIndex`](@ref) instead of Integers
+to the neighbor function, which is then called once for each block of neighbors.
+
+These types behave like a single real number, in the same way as a `ForwardDiff.Dual`
+flows through generic code. Indexing arrays with `SIMDIndex` returns `SIMDReal`
+with the values of all neighbors in the block.
+Therefore, any neighbor function that is generic over `Real` can be used with `SIMDReal`,
+with the exception of branching.
+
+The vectorization is explicit, so it doesn't depend on the loop vectorizer of LLVM
+(as opposed to using LLVMLoopinfo.jl's `@loopinfo vectorize`). Code that can't be
+vectorized fails loudly instead of silently running with scalar instructions:
+- Comparisons of `SIMDReal` return a [`SIMDBool`](@ref), which is deliberately not a `Bool`.
+  Branches on a `SIMDBool` (`if`, `&&`, `||` on the left side) throw a `TypeError`
+  ("non-boolean (`SIMDBool`) used in boolean context").
+  Use `ifelse` instead to write branchless code and replace `&&` and `||` with `&` and `|`.
+- The neighbor index is a `SIMDIndex`, which can only index arrays with a method of
+  `getindex` for it. All other arrays throw an `ArgumentError`.
+  Custom array types need to define a method of `getindex` for `SIMDIndex`.
+- Values of other types than the ones listed above (for example, an `init` of
+  `mapreduce_neighbor` of type `Float16`) throw a `TypeError` when converted to `SIMDReal`.
+"""
+struct SIMDReal{N, T <: SIMDScalar} <: Real
+    data::Vec{N, T}
+
+    # Only accept a `Vec` to avoid ambiguities with the constructors for `Real`s below.
+    @inline SIMDReal{N, T}(data::Vec{N, T}) where {N, T} = new{N, T}(data)
+end
+
+@inline SIMDReal(data::Vec{N, T}) where {N, T} = SIMDReal{N, T}(data)
+
+"""
+    SIMDBool{N}
+
+Result of a comparison of [`SIMDReal`](@ref) with one `Bool` per lane.
+This is deliberately not a `Bool`, so that it can't be used in branches.
+Use `ifelse` instead of `if` to write branchless code.
+"""
+struct SIMDBool{N}
+    data::Vec{N, Bool}
+end
+
+"""
+    SIMDIndex{N} <: Integer
+
+The indices of `N` neighbors, which the SIMD-vectorized neighbor loops pass to the neighbor
+function instead of a single neighbor index.
+Indexing an array of the neighbor point set with `SIMDIndex` returns [`SIMDReal`](@ref)
+with the values of all `N` neighbors.
+
+TODO (do we need this?): This is implemented for `Array`s of SIMD-compatible numbers and for the
+`PermutedDimsArray` of a matrix (structure-of-arrays layout).
+All other arrays throw an `ArgumentError`. They need a method of `getindex` for
+`SIMDIndex`, which can use [`unsafe_load_simdreal`](@ref).
+"""
+abstract type SIMDIndex{N} <: Integer end
+
+"""
+    SIMDRange{N} <: SIMDIndex{N}
+
+The indices `first:(first + N - 1)` of `N` consecutive neighbors.
+Values of consecutive neighbors that are contiguous in memory are loaded with a single
+SIMD load.
+"""
+struct SIMDRange{N} <: SIMDIndex{N}
+    first::Int
+
+    @inline SIMDRange{N}(first::Int) where {N} = new{N}(first)
+end
+
+# The indices of all lanes as a SIMD vector.
+@inline function lane_indices(x::SIMDRange{N}) where {N}
+    return x.first + Vec(ntuple(@inline(i -> i - 1), Val(N)))
+end
+
+Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(lane_indices(x)))
+
+@inline SIMDReal{N, T}(x::Real) where {N, T} = SIMDReal(Vec{N, T}(convert(T, x)))
+@inline SIMDReal{N, T}(x::SIMDReal{N}) where {N, T} = SIMDReal(convert(Vec{N, T}, x.data))
+@inline SIMDReal{N, T}(x::SIMDIndex{N}) where {N, T} = SIMDReal(convert(Vec{N, T},
+                                                            lane_indices(x)))
+
+# Arithmetic mixing `SIMDReal` with `Real`.
+@inline function Base.promote_rule(::Type{SIMDReal{N, T}}, ::Type{S}) where {N, T, S <: Real}
+    return SIMDReal{N, promote_type(T, S)}
+end
+
+@inline function Base.promote_rule(::Type{SIMDReal{N, T}}, ::Type{SIMDReal{N, S}}) where {N, T, S}
+    return SIMDReal{N, promote_type(T, S)}
+end
+
+# Arithmetic mixing `SIMDReal` with `SIMDIndex`.
+@inline function Base.promote_rule(::Type{SIMDReal{N, T}},
+                                   ::Type{<:SIMDIndex{N}}) where {N, T}
+    return SIMDReal{N, promote_type(T, Int)}
+end
+
+@inline function Base.promote_rule(::Type{<:SIMDIndex{N}},
+                                   ::Type{S}) where {N, S <: Real}
+    return SIMDReal{N, promote_type(Int, S)}
+end
+
+@inline function Base.promote_rule(::Type{<:SIMDIndex{N}},
+                                   ::Type{SIMDReal{N, T}}) where {N, T}
+    return SIMDReal{N, promote_type(T, Int)}
+end
+
+# Base implements `+`, `-`, `*`, etc. of two `Integer`s (like an `Int` and a `SIMDIndex`)
+# with a conversion with `%` to the promoted type (like `x % Float32`).
+@inline Base.rem(x::Integer, ::Type{SIMDReal{N, T}}) where {N, T} = SIMDReal{N, T}(x)
+
+@inline Base.zero(::Type{SIMDReal{N, T}}) where {N, T} = SIMDReal(zero(Vec{N, T}))
+@inline Base.one(::Type{SIMDReal{N, T}}) where {N, T} = SIMDReal(one(Vec{N, T}))
+@inline Base.zero(x::SIMDReal) = zero(typeof(x))
+@inline Base.one(x::SIMDReal) = one(typeof(x))
+@inline Base.float(x::SIMDReal{<:Any, <:AbstractFloat}) = x
+
+Base.show(io::IO, x::SIMDReal) = print(io, "SIMDReal", Tuple(x.data))
+Base.show(io::IO, x::SIMDBool) = print(io, "SIMDBool", Tuple(x.data))
+
+# Arithmetic. Mixed arguments are promoted by the generic methods of `Base`
+# and the `promote_rule`s above.
+for op in (:+, :-, :*, :/, :min, :max)
+    @eval @inline function Base.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
+        return SIMDReal($op(a.data, b.data))
+    end
+end
+
+# TODO next PR
+# const LANES_FASTMATH = SIMD.Intrinsics.FastMathFlags(SIMD.Intrinsics.FastMath.contract |
+#                                                      SIMD.Intrinsics.FastMath.reassoc |
+#                                                      SIMD.Intrinsics.FastMath.arcp |
+#                                                      SIMD.Intrinsics.FastMath.nsz)
+
+# for (op, intrinsic) in ((:+, :fadd), (:-, :fsub), (:*, :fmul), (:/, :fdiv))
+#     @eval @inline function Base.$op(a::SIMDReal{N, T},
+#                                     b::SIMDReal{N, T}) where {N, T <: AbstractFloat}
+#         data = SIMD.Intrinsics.$intrinsic(a.data.data, b.data.data, LANES_FASTMATH)
+#         return SIMDReal(Vec(data))
+#     end
+# end
+
+# Fast math versions.
+for op in (:add_fast, :sub_fast, :mul_fast, :div_fast)
+    @eval @inline function Base.FastMath.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
+        return SIMDReal(Base.FastMath.$op(a.data, b.data))
+    end
+end
+
+for op in (:-, :sqrt, :abs, :inv)
+    @eval @inline Base.$op(a::SIMDReal) = SIMDReal($op(a.data))
+end
+
+@inline Base.FastMath.sqrt_fast(a::SIMDReal) = sqrt(a)
+
+for op in (:muladd, :fma)
+    @eval @inline function Base.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T},
+                                    c::SIMDReal{N, T}) where {N, T}
+        return SIMDReal($op(a.data, b.data, c.data))
+    end
+end
+
+# Small powers like `x^2` and `x^3` are products like for `Float64`.
+@inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{0}) = one(x)
+@inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{1}) = x
+@inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{2}) = x * x
+@inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{3}) = x * x * x
+
+# SIMD.jl only implements `Vec^Int32` (LLVM's `powi` takes an `i32` exponent),
+# so no `Int64` exponents like `x^4` are truncated to `Int32`.
+# and the overflow case is negligible for exponents in practice.
+# WARNING: This silently produces wrong results for exponents with `abs(p) >= 2^31`.
+@inline Base.:^(x::SIMDReal, p::Integer) = SIMDReal(x.data^(p % Int32))
+
+@inline function Base.:^(x::SIMDReal{N, T}, y::AbstractFloat) where {N, T <: AbstractFloat}
+    return SIMDReal(x.data^y)
+end
+
+@inline function Base.:^(x::SIMDReal{N, T}, y::SIMDReal{N, T}) where {N, T <: AbstractFloat}
+    return SIMDReal(x.data^y.data)
+end
+
+# Comparisons return a `SIMDBool`. `>`, `>=`, `!=` fall back to `<`, `<=`, `==` in Base.
+for op in (:<, :<=, :(==))
+    @eval @inline function Base.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
+        return SIMDBool($op(a.data, b.data))
+    end
+end
+
+# `isless` must return a `Bool`, which is not possible for lanes.
+# This forces the user to write branchless code, which can cleanly be vectorized.
+function Base.isless(::SIMDReal, ::SIMDReal)
+    throw(ArgumentError("`isless` is not defined for `SIMDReal`, use `<` and `ifelse`"))
+end
+
+@inline Base.:!(a::SIMDBool) = SIMDBool(!a.data)
+@inline Base.:~(a::SIMDBool) = !a
+
+for op in (:&, :|, :xor)
+    @eval begin
+        @inline Base.$op(a::SIMDBool{N}, b::SIMDBool{N}) where {N} = SIMDBool($op(a.data,
+                                                                                  b.data))
+        @inline Base.$op(a::Bool, b::SIMDBool{N}) where {N} = $op(SIMDBool(Vec{N, Bool}(a)),
+                                                                  b)
+        @inline Base.$op(a::SIMDBool{N}, b::Bool) where {N} = $op(a,
+                                                                  SIMDBool(Vec{N, Bool}(b)))
+    end
+end
+
+# `ifelse` can be vectorized with `vifelse` (LLVM's `select`).
+# This method covers all combinations of `SIMDReal` and scalars, e.g.:
+# - `ifelse(mask::SIMDBool, a::SIMDReal, b::SIMDReal)`
+# - `ifelse(mask::SIMDBool, a::SIMDReal, b::Float64)`
+# - `ifelse(mask::SIMDBool, a::Float64, b::Float64)`
+@inline function Base.ifelse(mask::SIMDBool{N}, a::Number, b::Number) where {N}
+    # First make both `a` and `b` `SIMDReal` (where scalar values get the same value in all
+    # lanes), then use `vifelse` on the SIMD vectors.
+    a_, b_ = promote(to_simdreal(Val(N), a), to_simdreal(Val(N), b))
+    return SIMDReal(vifelse(mask.data, a_.data, b_.data))
+end
+
+# To make generic code work, it is important to support `SVector`s and tuples.
+@inline function Base.ifelse(mask::SIMDBool, a::SVector{L}, b::SVector{L}) where {L}
+    return SVector(ifelse(mask, Tuple(a), Tuple(b)))
+end
+
+@inline function Base.ifelse(mask::SIMDBool, a::Tuple, b::Tuple)
+    # Apply `ifelse` to each element of the tuple individually.
+    return map(@inline((x, y) -> ifelse(mask, x, y)), a, b)
+end
+
+# Convert to `SIMDReal`: scalars are broadcast to all lanes, `SIMDReal` are passed through,
+# and `SIMDIndex` become `SIMDReal` of their indices.
+@inline to_simdreal(::Val{N}, x::SIMDReal{N}) where {N} = x
+@inline to_simdreal(::Val{N}, x::SIMDIndex{N}) where {N} = SIMDReal(lane_indices(x))
+@inline to_simdreal(::Val{N}, x::Real) where {N} = SIMDReal{N, typeof(x)}(x)
+@inline to_simdreal(n::Val, x::SVector) = SVector(to_simdreal(n, Tuple(x)))
+@inline to_simdreal(n::Val, x::Tuple) = map(@inline(y -> to_simdreal(n, y)), x)
+
+# Reduce all lanes with `op`, one lane after the other.
+@inline function reduce_simdreal(op, x, ::Val{N}) where {N}
+    return reduce(op, ntuple(i -> map_simdreal(y -> y.data[i], x), Val(N)))
+end
+
+# Apply `f` to all `SIMDReal` of numbers, `SVector`s and tuples.
+@inline map_simdreal(f, x::SIMDReal) = f(x)
+@inline map_simdreal(f, x::SVector) = SVector(map_simdreal(f, Tuple(x)))
+@inline map_simdreal(f, x::Tuple) = map(@inline(y -> map_simdreal(f, y)), x)
+
+# TODO next PR
+# # Reduce all lanes with `op` by halving the number of lanes in every step.
+# @inline function reduce_simdreal(op, x, ::Val{N}) where {N}
+#     y = @inline op(map_simdreal(lower_half, x), map_simdreal(upper_half, x))
+#     return reduce_simdreal(op, y, Val(div(N, 2)))
+# end
+
+# @inline reduce_simdreal(op, x, ::Val{1}) = map_simdreal(@inline(y -> y.data[1]), x)
+
+# # Apply `f` to all `SIMDReal` of numbers, `SVector`s and tuples.
+# @inline map_simdreal(f, x::SIMDReal) = f(x)
+# @inline map_simdreal(f, x::SVector) = SVector(map_simdreal(f, Tuple(x)))
+# @inline map_simdreal(f, x::Tuple) = map(@inline(y -> map_simdreal(f, y)), x)
+
+# @inline function lower_half(x::SIMDReal{N}) where {N}
+#     return SIMDReal(shufflevector(x.data, Val(lower_half(Val(N)))))
+# end
+
+# @inline function upper_half(x::SIMDReal{N}) where {N}
+#     return SIMDReal(shufflevector(x.data, Val(upper_half(Val(N)))))
+# end
+
+# # `1:(N ÷ 2)` and `(N ÷ 2 + 1):N` as tuples.
+# lower_half(::Val{N}) where {N} = ntuple(@inline(i -> i - 1), Val(div(N, 2)))
+# upper_half(::Val{N}) where {N} = ntuple(@inline(i -> div(N, 2) + i - 1), Val(div(N, 2)))
+
+# ==========================================================================================
+# Indexing arrays with `SIMDIndex`
+# ==========================================================================================
+
+# Require manual definitions of `getindex` for `SIMDIndex` for custom array types.
+function Base.to_index(A, ::SIMDIndex)
+    throw(ArgumentError("arrays of type $(typeof(A)) can't be indexed with the indices of " *
+                        "several neighbors (`SIMDIndex`). " *
+                        "Define a method of `getindex` for `SIMDIndex`."))
+end
+
+# Make `checkbounds` work with `SIMDIndex` as index.
+@inline function Base.checkindex(::Type{Bool}, inds::AbstractUnitRange,
+                                 neighbor::SIMDIndex)
+    return checkindex_simdindex(inds, neighbor)
+end
+
+# Resolve ambiguity with `checkindex(::Type{Bool}, ::IdentityUnitRange, ::Real)` in Base.
+@inline function Base.checkindex(::Type{Bool}, inds::Base.IdentityUnitRange,
+                                 neighbor::SIMDIndex)
+    return checkindex_simdindex(inds.indices, neighbor)
+end
+
+@inline function checkindex_simdindex(inds, neighbor::SIMDRange{N}) where {N}
+    return first(inds) <= neighbor.first && neighbor.first + N - 1 <= last(inds)
+end
+
+"""
+    unsafe_load_simdreal(ptr::Ptr{T}, neighbor::SIMDIndex)
+
+Load the values at `ptr + sizeof(T) * (i - 1)` for all indices `i` of `neighbor`
+as [`SIMDReal`](@ref) without bounds checks.
+"""
+@inline function unsafe_load_simdreal(ptr::Ptr{T}, neighbor::SIMDRange{N}) where {N, T}
+    return SIMDReal(vload(Vec{N, T}, ptr + sizeof(T) * (neighbor.first - 1)))
+end
+
+"""
+    unsafe_gather_simdreal(ptr::Ptr{T}, stride, neighbor::SIMDIndex)
+
+Load the values at `ptr + sizeof(T) * stride * (i - 1)` for all indices `i` of `neighbor`
+as [`SIMDReal`](@ref) with a SIMD gather and without bounds checks.
+"""
+@inline function unsafe_gather_simdreal(ptr::Ptr{T}, stride, neighbor) where {T}
+    offsets = (lane_indices(neighbor) - 1) * (sizeof(T) * stride)
+    return SIMDReal(vgather(ptr + offsets))
+end
+
+# ==========================================================================================
+# `getindex` for `SIMDIndex`
+# ==========================================================================================
+# Linear indexing
+@propagate_inbounds function Base.getindex(A::Array{<:SIMDScalar},
+                                           neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, neighbor)
+    return GC.@preserve A unsafe_load_simdreal(pointer(A), neighbor)
+end
+
+@propagate_inbounds function Base.getindex(A::Matrix{<:SIMDScalar}, i::Int,
+                                           neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, i, neighbor)
+    return GC.@preserve A unsafe_gather_simdreal(pointer(A, i), size(A, 1), neighbor)
+end
+
+# A matrix column is contiguous in memory, so it can be a SIMD load for `SIMDRange`.
+@propagate_inbounds function Base.getindex(A::Matrix{<:SIMDScalar}, neighbor::SIMDIndex,
+                                           j::Int)
+    @boundscheck checkbounds(A, neighbor, j)
+    return GC.@preserve A unsafe_load_simdreal(pointer(A, 1 + size(A, 1) * (j - 1)), neighbor)
+end
+
+@propagate_inbounds function Base.getindex(A::Array{<:SIMDScalar, 3}, i::Int, j::Int,
+                                           neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, i, j, neighbor)
+    return GC.@preserve A unsafe_gather_simdreal(pointer(A, i + (j - 1) * size(A, 1)),
+                                              size(A, 1) * size(A, 2), neighbor)
+end
+
+# Structure-of-arrays layout: the transpose of an `n × K` matrix.
+# `A[i, neighbor]` becomes `parent(A)[neighbor, i]`.
+@propagate_inbounds function Base.getindex(A::PermutedDimsArray{<:SIMDScalar, 2, (2, 1)},
+                                           i::Int, neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, i, neighbor)
+    return @inbounds parent(A)[neighbor, i]
+end
+
+# Views of a range of rows of a matrix, like `view(v, 1:n, :)`.
+@propagate_inbounds function Base.getindex(A::SubArray{<:Any, 2, <:AbstractMatrix,
+                                                       <:Tuple{AbstractUnitRange{Int},
+                                                               Base.Slice}},
+                                           i::Int, neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, i, neighbor)
+    return @inbounds parent(A)[A.indices[1][i], neighbor]
+end
+
+# Views of one row of a matrix, like `view(v, size(v, 1), :)`.
+@propagate_inbounds function Base.getindex(A::SubArray{<:Any, 1, <:AbstractMatrix,
+                                                       <:Tuple{Int, Base.Slice}},
+                                           neighbor::SIMDIndex)
+    @boundscheck checkbounds(A, neighbor)
+    return @inbounds parent(A)[A.indices[1], neighbor]
+end
