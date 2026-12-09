@@ -120,7 +120,7 @@
             results[point] += perm2[neighbor]
         end
 
-        # Point `i` of the sorted points is point `perm1[i]` of the original points
+        # Point `i` of the sorted points is point `perm1[i]` of the original points.
         @test results == results_expected[perm1]
     end
 
@@ -304,4 +304,388 @@
     #     nhs2 = @trixi_test_nowarn PointNeighbors.Adapt.adapt_structure(Array, nhs)
     #     @test length(nhs2.searches) == 3
     # end
+end;
+
+@testset verbose=true "SIMD-Vectorized Neighbor Loop" begin
+    # `f` returns a nested tuple and the neighbor index to test the `Lanes`
+    # of all kinds of results.
+    function f(point, neighbor, pos_diff, distance)
+        return (pos_diff * distance, (neighbor, 1.0f0))
+    end
+    op(a, b) = (a[1] + b[1], (a[2][1] + b[2][1], a[2][2] + b[2][2]))
+
+    function neighbor_sums(foreach_point_, system_coords, neighbor_coords, nhs, backend,
+                           simd; points = axes(system_coords, 2))
+        init = (zero(SVector{ndims(nhs), Float64}), (0, 0.0f0))
+        results = fill(init, size(system_coords, 2))
+        is_blocked = fill(false, size(system_coords, 2))
+        foreach_point_(system_coords, neighbor_coords, nhs; simd, points,
+                       parallelization_backend = backend) do point, neighbors
+            results[point] = mapreduce_neighbor(f, op, neighbors; init)
+            # Any other type than the one of the regular loop
+            is_blocked[point] = !(neighbors isa
+                                  PointNeighbors.NeighborsOfPoint{<:Any, NoSIMDLoop})
+        end
+
+        return results, is_blocked
+    end
+
+    function test_results(results, results_expected)
+        @test [result[1] for result in results] ≈
+              [result[1] for result in results_expected]
+        @test [result[2] for result in results] ==
+              [result[2] for result in results_expected]
+    end
+
+    # Combined neighborhood search with sorting cell lists for all point sets
+    function sorting_nhs(coords, search_radius; ELTYPE = Float64,
+                         simd_loop = AutoSIMDLoop())
+        NDIMS = size(first(coords), 1)
+        # Leave space for moving the points in the update test
+        min_corner = minimum(reduce(hcat, coords), dims = 2) .- search_radius
+        max_corner = maximum(reduce(hcat, coords), dims = 2) .+ search_radius
+        template = SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner,
+                                                        simd_loop)
+        # Not `nhs`, which would overwrite the `nhs` of the enclosing testset.
+        combined = CombinedGridNeighborhoodSearch(template, search_radius,
+                                                  size.(coords, 2))
+        for (point_set, coords_) in enumerate(coords)
+            initialize!(combined, point_set, coords_)
+        end
+
+        return combined
+    end
+
+    # The sorted coordinates of point set `i` and the permutation
+    function sorted_coords(nhs, coords, i)
+        perm = point_permutation(grid_nhs_pair(nhs, i, i))
+        return coords[i][:, perm], perm
+    end
+
+    # The sorted coordinates in a structure-of-arrays layout, which allows SIMD loads
+    soa(x) = PermutedDimsArray(copy(x'), (2, 1))
+
+    # Reference results with the regular loop of a `GridNeighborhoodSearch`
+    # on the unsorted points
+    function neighbor_sums_expected(system_coords, neighbor_coords, search_radius;
+                                    eachindex_y = axes(neighbor_coords, 2))
+        NDIMS = size(system_coords, 1)
+        nhs_reference = GridNeighborhoodSearch{NDIMS}(; search_radius,
+                                                      n_points = size(neighbor_coords, 2))
+        initialize!(nhs_reference, system_coords, neighbor_coords; eachindex_y)
+
+        results,
+        _ = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                          nhs_reference, SerialBackend(), Val(false))
+        return results
+    end
+
+    search_radius = 2.5
+
+    # Three point sets in the same domain:
+    # a perturbed grid, random points, and fewer points than a SIMD block.
+    coords1 = point_cloud((10, 11, 12), search_radius, shuffle = true)
+    coords2 = 1 .+ 11 * rand(Random.Xoshiro(1), 3, 1000)
+    coords3 = 1 .+ 11 * rand(Random.Xoshiro(2), 3, 5)
+    coords = [coords1, coords2, coords3]
+    nhs = sorting_nhs(coords, search_radius)
+
+    @testset verbose=true "Point Set Pair ($system_index, $neighbor_index)" for system_index in 1:3,
+                                                                                neighbor_index in 1:3
+
+        system_coords, system_perm = sorted_coords(nhs, coords, system_index)
+        neighbor_coords, neighbor_perm = sorted_coords(nhs, coords, neighbor_index)
+        pair = grid_nhs_pair(nhs, system_index, neighbor_index)
+
+        # Sums of the sorted neighbor indices
+        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                  search_radius)
+
+        # The SIMD-vectorized loop is also used for fewer neighbor points than a SIMD
+        # block. Then, all neighbors are computed by its scalar loop for the remaining points.
+        is_simd = true
+
+        @testset "$layout, $(nameof(foreach_point_)), $(nameof(typeof(backend))), simd = $simd" for layout in
+                                                                                                     ("AoS",
+                                                                                                      "SoA"),
+                                                                                                     foreach_point_ in
+                                                                                                     (foreach_point,
+                                                                                                      foreach_point_unsafe),
+                                                                                                     backend in
+                                                                                                     (SerialBackend(),
+                                                                                                      PolyesterBackend(),
+                                                                                                      ThreadsDynamicBackend()),
+                                                                                                     simd in
+                                                                                                     (Val(false),
+                                                                                                      Val(true))
+
+            layout_ = layout == "AoS" ? identity : soa
+            results,
+            is_blocked = neighbor_sums(foreach_point_, layout_(system_coords),
+                                       layout_(neighbor_coords), pair, backend, simd)
+            @test all(is_blocked) == (simd isa Val{true} && is_simd)
+            test_results(results, results_expected)
+        end
+    end
+
+    simd_loops = (AutoSIMDLoop(), NaiveSIMDLoop(), NoSIMDLoop())
+    @testset "SIMD Loop $(nameof(typeof(simd_loop)))" for simd_loop in simd_loops
+        nhs_ = sorting_nhs(coords, search_radius; simd_loop)
+        system_coords, _ = sorted_coords(nhs_, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs_, coords, 2)
+        pair = grid_nhs_pair(nhs_, 1, 2)
+        @test PointNeighbors.simd_loop(pair) === simd_loop
+
+        # The loop that is used with `simd = Val(true)`.
+        expected_loop = simd_loop isa NoSIMDLoop ? NoSIMDLoop() : NaiveSIMDLoop()
+        @test PointNeighbors.select_simd_loop(Val(true), pair, system_coords,
+                                              neighbor_coords,
+                                              PolyesterBackend()) === expected_loop
+        @test PointNeighbors.select_simd_loop(Val(false), pair, system_coords,
+                                              neighbor_coords,
+                                              PolyesterBackend()) === NoSIMDLoop()
+
+        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                  search_radius)
+        @testset "simd = $simd" for simd in (Val(false), Val(true))
+            results,
+            is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                                       pair, PolyesterBackend(), simd)
+            is_simd = simd isa Val{true} && !(simd_loop isa NoSIMDLoop)
+            @test all(is_blocked) == is_simd
+            @test any(is_blocked) == is_simd
+            test_results(results, results_expected)
+        end
+    end
+
+    @testset "Unsupported SIMD Loops" begin
+        message = "`NaiveSIMDLoop()` requires a `SortingGridNeighborhoodSearch`"
+        @test_throws message GridNeighborhoodSearch{3}(simd_loop = NaiveSIMDLoop())
+
+        # Without sorting.
+        cell_list = FullGridCellList(; min_corner = (0.0, 0.0, 0.0),
+                                     max_corner = (1.0, 1.0, 1.0))
+        kwargs = (; cell_list, simd_loop = NaiveSIMDLoop())
+        @test_throws message GridNeighborhoodSearch{3}(; kwargs...)
+
+        # With periodicity.
+        periodic_box = PeriodicBox(min_corner = [0.0, 0.0, 0.0],
+                                   max_corner = [1.0, 1.0, 1.0])
+        kwargs = (; min_corner = (0.0, 0.0, 0.0), max_corner = (1.0, 1.0, 1.0),
+                  search_radius = 0.1, periodic_box, simd_loop = NaiveSIMDLoop())
+        @test_throws message SortingGridNeighborhoodSearch{3}(; kwargs...)
+
+        # The options without a SIMD loop work with all grid neighborhood searches.
+        for simd_loop in (AutoSIMDLoop(), NoSIMDLoop())
+            @test GridNeighborhoodSearch{3}(; simd_loop).simd_loop === simd_loop
+        end
+    end
+
+    @testset "Copy with SIMD Loop" begin
+        template = SortingGridNeighborhoodSearch{3}(; min_corner = (0.0, 0.0, 0.0),
+                                                    max_corner = (1.0, 1.0, 1.0),
+                                                    simd_loop = NaiveSIMDLoop())
+        @test copy_neighborhood_search(template, 0.1, 10).simd_loop === NaiveSIMDLoop()
+
+        combined = CombinedGridNeighborhoodSearch(template, 0.1, (10, 20))
+        @test all(search -> search.simd_loop === NaiveSIMDLoop(), combined.searches)
+    end
+
+    @testset "Update" begin
+        # Move the points of the first two point sets
+        coords_new = [coords1 .+ 0.3 .* randn(Random.Xoshiro(3), size(coords1)),
+            coords2 .+ 0.3 .* randn(Random.Xoshiro(4), size(coords2)), coords3]
+        update!(nhs, 1, coords_new[1])
+        update!(nhs, 2, coords_new[2])
+
+        system_coords, _ = sorted_coords(nhs, coords_new, 1)
+        neighbor_coords, _ = sorted_coords(nhs, coords_new, 2)
+        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                  search_radius)
+        results,
+        is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                                   grid_nhs_pair(nhs, 1, 2),
+                                   PolyesterBackend(), Val(true))
+        @test all(is_blocked)
+        test_results(results, results_expected)
+
+        # Back to the original points
+        update!(nhs, 1, coords1)
+        update!(nhs, 2, coords2)
+    end
+
+    @testset "Inactive Points" begin
+        # Some points of the first point set are inactive, so they are neither in its
+        # cell list nor in `points`, like inactive particles of a buffer.
+        # They are sorted to the end.
+        active = setdiff(axes(coords1, 2), [3, 17, 200, 1000])
+        initialize!(nhs, 1, coords1, eachindex = active)
+        system_coords, _ = sorted_coords(nhs, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs, coords, 2)
+        points = 1:length(active)
+
+        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                  search_radius)
+        results,
+        is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                                   grid_nhs_pair(nhs, 1, 2),
+                                   PolyesterBackend(), Val(true); points)
+        @test all(is_blocked[points])
+        @test count(is_blocked) == length(points)
+        test_results(results[points], results_expected[points])
+
+        # Inactive neighbor points are not neighbors.
+        # The neighbor indices are compared with the sorted indices.
+        initialize!(nhs, 1, coords1)
+        active2 = 1:2:size(coords2, 2)
+        initialize!(nhs, 2, coords2, eachindex = active2)
+        system_coords, _ = sorted_coords(nhs, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs, coords, 2)
+        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                  search_radius;
+                                                  eachindex_y = 1:length(active2))
+        results,
+        _ = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                          grid_nhs_pair(nhs, 1, 2),
+                          PolyesterBackend(), Val(true))
+        test_results(results, results_expected)
+        initialize!(nhs, 2, coords2)
+    end
+
+    @testset "Different Element Types" begin
+        # With `simd = Val(true)`, all coordinates must have the same type
+        system_coords, _ = sorted_coords(nhs, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs, coords, 2)
+        @test_throws "must have the same element type" neighbor_sums(foreach_point,
+                                                                     system_coords,
+                                                                     Float32.(neighbor_coords),
+                                                                     grid_nhs_pair(nhs, 1, 2),
+                                                                     SerialBackend(),
+                                                                     Val(true))
+    end
+
+    @testset "Unsorted Points ($(nameof(backend)))" for backend in (DynamicVectorOfVectors{Int32},
+                                                                   CompactVectorOfVectors{Int32})
+        # Without sorting, the regular loop is used
+        cell_list = FullGridCellList(; min_corner = minimum(reduce(hcat, coords), dims = 2),
+                                     max_corner = maximum(reduce(hcat, coords), dims = 2),
+                                     search_radius, backend)
+        template = GridNeighborhoodSearch{3}(; cell_list)
+        nhs_unsorted = CombinedGridNeighborhoodSearch(template, search_radius,
+                                                      size.(coords, 2))
+        initialize!(nhs_unsorted, 1, coords1)
+        initialize!(nhs_unsorted, 2, coords2)
+
+        results_expected = neighbor_sums_expected(coords1, coords2, search_radius)
+        results,
+        is_blocked = neighbor_sums(foreach_point, coords1, coords2,
+                                   grid_nhs_pair(nhs_unsorted, 1, 2), SerialBackend(),
+                                   Val(true))
+        @test !any(is_blocked)
+        test_results(results, results_expected)
+    end
+
+    @testset "Incompatible Neighbor Functions" begin
+        system_coords, _ = sorted_coords(nhs, coords, 1)
+        pair = grid_nhs_pair(nhs, 1, 1)
+
+        function run_simd(f_)
+            foreach_point(system_coords, system_coords, pair;
+                          simd = Val(true)) do point, neighbors
+                mapreduce_neighbor(f_, +, neighbors; init = 0.0)
+            end
+        end
+
+        # Branches on values of the neighbors fail
+        f_branch(point, neighbor, pos_diff, distance) = distance < 1 ? 1.0 : 0.0
+        @test_throws TypeError run_simd(f_branch)
+
+        # Arrays without a method of `getindex` for `LaneIndices` fail
+        values = collect(1.0:size(system_coords, 2))
+        f_range(point, neighbor, pos_diff, distance) = view(values, :)[neighbor]
+        @test_throws "can't be indexed with the indices of several neighbors" run_simd(f_range)
+
+        # The same function with an `Array` works
+        f_array(point, neighbor, pos_diff, distance) = values[neighbor]
+        n_neighbors = zeros(size(system_coords, 2))
+        foreach_point(system_coords, system_coords, pair;
+                      simd = Val(true)) do point, neighbors
+            n_neighbors[point] = mapreduce_neighbor(f_array, +, neighbors; init = 0.0)
+        end
+        expected = neighbor_sums_expected(system_coords, system_coords, search_radius)
+        @test n_neighbors == [Float64(result[2][1]) for result in expected]
+    end
+
+    @testset verbose=true "Single Point Set, $(length(cloud_size))D, $ELTYPE, search radius $search_radius_" for (cloud_size,
+                                                                                                                   search_radius_,
+                                                                                                                   ELTYPE) in
+                                                                                                                  [((30,
+                                                                                                                     31),
+                                                                                                                    2.5,
+                                                                                                                    Float64),
+                                                                                                                   ((10,
+                                                                                                                     11,
+                                                                                                                     12),
+                                                                                                                    2.5,
+                                                                                                                    Float32),
+                                                                                                                   # Up to 125 points per cell, which requires
+                                                                                                                   # multiple groups of blocks in the filter
+                                                                                                                   ((20,
+                                                                                                                     21,
+                                                                                                                     22),
+                                                                                                                    4.5,
+                                                                                                                    Float64)]
+
+        coords_ = [convert.(ELTYPE,
+                            point_cloud(cloud_size, search_radius_, shuffle = true))]
+        nhs_ = sorting_nhs(coords_, search_radius_)
+        system_coords, _ = sorted_coords(nhs_, coords_, 1)
+        n_points = size(system_coords, 2)
+        pair = grid_nhs_pair(nhs_, 1, 1)
+
+        results_expected = neighbor_sums_expected(system_coords, system_coords,
+                                                  search_radius_)
+        results,
+        is_blocked = neighbor_sums(foreach_point, system_coords, system_coords, pair,
+                                   PolyesterBackend(), Val(true))
+        @test all(is_blocked)
+        test_results(results, results_expected)
+
+        @testset "Subset of the Points ($(nameof(typeof(points))))" for points in
+                                                                        (2:(n_points - 3),
+                                                                         1:2:n_points,
+                                                                         view(Random.randperm(Random.Xoshiro(1),
+                                                                                              n_points),
+                                                                              1:(n_points - 5)))
+            results,
+            is_blocked = neighbor_sums(foreach_point, system_coords, system_coords, pair,
+                                       PolyesterBackend(), Val(true); points)
+
+            # The other points are not computed
+            @test all(is_blocked[points])
+            @test count(is_blocked) == length(points)
+            test_results(results[points], results_expected[points])
+        end
+    end
+
+    @testset "Mixed Precision" begin
+        # `Float64` coordinates with a `Float32` search radius
+        search_radius_ = 2.5f0
+        coords_ = [point_cloud((10, 11, 12), search_radius_, shuffle = true)]
+        nhs_ = sorting_nhs(coords_, search_radius_)
+        system_coords, _ = sorted_coords(nhs_, coords_, 1)
+        pair = grid_nhs_pair(nhs_, 1, 1)
+
+        function count_neighbors(simd)
+            n_neighbors = zeros(Int, size(system_coords, 2))
+            foreach_point(system_coords, system_coords, pair; simd) do point, neighbors
+                n_neighbors[point] = mapreduce_neighbor((point, neighbor, pos_diff,
+                                                         distance) -> 1, +, neighbors;
+                                                        init = 0)
+            end
+            return n_neighbors
+        end
+
+        @test count_neighbors(Val(true)) == count_neighbors(Val(false))
+    end
 end;
