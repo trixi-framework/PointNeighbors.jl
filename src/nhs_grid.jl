@@ -64,7 +64,7 @@ since not sorting makes our implementation a lot faster (although less paralleli
     to avoid the use of double precision values (for example when working with GPUs).
     When using a `periodic_box`, its type must match the type of the `search_radius`.
 """
-struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC} <:
+struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC, SL} <:
        AbstractNeighborhoodSearch
     cell_list       :: CL
     search_radius   :: ELTYPE
@@ -77,12 +77,16 @@ struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC} <:
     # empty otherwise. See `update_relative_coords!`.
     relative_coords :: RC # Coordinates of the sorted points relative to their cell
     point_cells     :: PC # Cell of each sorted point
+    simd_loop       :: SL # See `AbstractSIMDLoop`.
 end
 
+# The kwarg `simd_loop` is not documented, since it can only be used with certain NHS
+# implementations (like the `SortingGridNeighborhoodSearch` where it is documented below).
 function GridNeighborhoodSearch{NDIMS}(; search_radius = 0.0, n_points = 0,
                                        periodic_box = nothing,
                                        cell_list = DictionaryCellList{NDIMS}(),
-                                       update_strategy = nothing) where {NDIMS}
+                                       update_strategy = nothing,
+                                       simd_loop = AutoSIMDLoop()) where {NDIMS}
     if ndims(cell_list) != NDIMS
         throw(ArgumentError("a $(NDIMS)D cell list is required for " *
                             "a GridNeighborhoodSearch{$(NDIMS)}"))
@@ -133,12 +137,17 @@ function GridNeighborhoodSearch{NDIMS}(; search_radius = 0.0, n_points = 0,
     relative_coords = SVector{NDIMS, typeof(search_radius)}[]
     point_cells = SVector{NDIMS, Int32}[]
 
-    return GridNeighborhoodSearch(cell_list, search_radius, periodic_box, n_cells,
-                                  cell_size, update_buffer, update_strategy,
-                                  relative_coords, point_cells)
+    nhs = GridNeighborhoodSearch(cell_list, search_radius, periodic_box, n_cells,
+                                 cell_size, update_buffer, update_strategy,
+                                 relative_coords, point_cells, simd_loop)
+    check_simd_loop(simd_loop, nhs)
+
+    return nhs
 end
 
 @inline Base.ndims(::GridNeighborhoodSearch{NDIMS}) where {NDIMS} = NDIMS
+
+@inline simd_loop(nhs::GridNeighborhoodSearch) = nhs.simd_loop
 
 @inline requires_update(::GridNeighborhoodSearch) = (false, true)
 
@@ -723,7 +732,8 @@ const SortingGridNeighborhoodSearch{NDIMS} = GridNeighborhoodSearch{NDIMS,
 """
     SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner, search_radius = 0.0,
                                          n_points = 0, periodic_box = nothing,
-                                         update_strategy = ParallelUpdate())
+                                         update_strategy = ParallelUpdate(),
+                                         simd_loop = AutoSIMDLoop())
 
 A [`GridNeighborhoodSearch`](@ref) with a [`FullGridCellList`](@ref) that sorts the points
 by cell in every [`initialize!`](@ref) and [`update!`](@ref).
@@ -768,16 +778,23 @@ This is following the approach of [Domínguez et al., 2022](@cite Dominguez2022)
 - `update_strategy = ParallelUpdate()`: Strategy to parallelize `initialize!` and `update!`.
                             Only [`ParallelUpdate`](@ref) and [`SerialUpdate`](@ref)
                             are supported.
+- `simd_loop = AutoSIMDLoop()`: The neighbor loop of [`foreach_point`](@ref) with
+                            `simd = Val(true)`. See [`AbstractSIMDLoop`](@ref) for the
+                            available options.
+                            By default, the fastest available loop is used.
+                            See [`foreach_point`](@ref) for more information on how to
+                            enable SIMD in the neighbor loops.
 """
 function SortingGridNeighborhoodSearch{NDIMS}(; min_corner, max_corner,
                                               search_radius = 0.0, n_points = 0,
                                               periodic_box = nothing,
-                                              update_strategy = ParallelUpdate()) where {NDIMS}
+                                              update_strategy = ParallelUpdate(),
+                                              simd_loop = AutoSIMDLoop()) where {NDIMS}
     cell_list = FullGridCellList(; min_corner, max_corner, search_radius,
                                  backend = CompactVectorOfVectors{Int32, Nothing})
 
     return GridNeighborhoodSearch{NDIMS}(; search_radius, n_points, periodic_box, cell_list,
-                                         update_strategy)
+                                         update_strategy, simd_loop)
 end
 
 @inline sorts_points(::SortingGridNeighborhoodSearch) = true
@@ -852,5 +869,6 @@ function copy_neighborhood_search(nhs::GridNeighborhoodSearch, search_radius, n_
 
     return GridNeighborhoodSearch{ndims(nhs)}(; search_radius, n_points, periodic_box,
                                               cell_list,
-                                              update_strategy = nhs.update_strategy)
+                                              update_strategy = nhs.update_strategy,
+                                              simd_loop = nhs.simd_loop)
 end
