@@ -1,0 +1,192 @@
+# SIMD-vectorized version of `foreach_point` for the `SortingGridNeighborhoodSearch` on CPUs.
+# This is used when `foreach_point` is called with `simd = Val(true)` and the
+# `simd_loop` of the neighborhood search is `NaiveSIMDLoop()` (see `select_simd_loop`).
+#
+# This is the straightforward vectorization of the neighbor loop of one point:
+# - Since the points are sorted by cell, the three cells next to each other in the first
+#   dimension are one contiguous range of points. Every point loops over the 3^(NDIMS - 1)
+#   ranges of its neighboring cells.
+# - Each range is cut into blocks of `BLOCK_SIZE` consecutive points, whose values are loaded
+#   with SIMD loads. For each block, the distances of all points are computed at once, and
+#   the neighbor function is only called when at least one point of the block is a neighbor.
+#   It is then called once for all points of the block with `Lanes` (see `lanes.jl`).
+#   The results of the points that are not neighbors are discarded.
+# - Each SIMD lane keeps its own partial result across all blocks, and the lanes are only
+#   reduced once per point.
+# - The remaining points of each range (fewer than `BLOCK_SIZE`) are computed by the
+#   regular scalar loop.
+#
+# TODO references
+const BLOCK_SIZE = 8
+
+# A `SortingGridNeighborhoodSearch` on CPUs without periodicity.
+const SortedGridNHS = GridNeighborhoodSearch{<:Any, <:Any,
+                                             <:FullGridCellList{<:CompactVectorOfVectors{<:Any,
+                                                                                         Nothing,
+                                                                                         <:Array}},
+                                             <:Any, Nothing}
+
+# Points that are not assigned to a cell (inactive points) are stored at the end.
+n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) - 1
+
+# Use the naive SIMD loop for sorted points on CPUs.
+@inline function select_simd_loop(::Union{AutoSIMDLoop, NaiveSIMDLoop},
+                                  ::GridNHSPair{<:SortedGridNHS}, system_coords,
+                                  neighbor_coords, ::AbstractThreadingBackend)
+    return NaiveSIMDLoop()
+end
+
+function check_simd_loop(::NaiveSIMDLoop, neighborhood_search::GridNeighborhoodSearch)
+    if !(neighborhood_search.cell_list isa SortingCellList) ||
+       !isnothing(neighborhood_search.periodic_box)
+        throw(ArgumentError("`NaiveSIMDLoop()` requires a " *
+                            "`SortingGridNeighborhoodSearch` without periodicity"))
+    end
+end
+
+@inline function foreach_point_inner(f, system_coords, neighbor_coords,
+                                     neighborhood_search::GridNHSPair{<:SortedGridNHS},
+                                     parallelization_backend::AbstractThreadingBackend,
+                                     points, ::Val{SAFE}, ::NaiveSIMDLoop) where {SAFE}
+    (; neighbor_search) = neighborhood_search
+
+    if eltype(system_coords) != eltype(neighbor_coords)
+        throw(ArgumentError("with `simd = Val(true)`, `system_coords` and " *
+                            "`neighbor_coords` must have the same element type"))
+    end
+
+    # The points of the cell list are simply `1:n` for sorted points.
+    # After this check, we can skip all bounds checks for loading coordinates,
+    # assuming the cell list is correct and does not store a different number of points.
+    checkbounds(neighbor_coords, ndims(neighbor_search),
+                Base.OneTo(n_points_in_cells(neighbor_search.cell_list.cells)))
+
+    @threaded parallelization_backend for point in points
+        point_coords = @inbounds extract_svector(system_coords, Val(ndims(neighbor_search)),
+                                                 point)
+
+        # No preparation necessary for the naive SIMD loop. Just set the flag of
+        # `NeighborsOfPoint` to use the SIMD loop in `mapreduce_neighbor`.
+        neighbors = NeighborsOfPoint{SAFE, NaiveSIMDLoop}(neighbor_coords, neighbor_search,
+                                                          point, point_coords)
+        @inline f(point, neighbors)
+    end
+
+    return nothing
+end
+
+@inline function mapreduce_neighbor(f, op,
+                                    neighbors::NeighborsOfPoint{SAFE, NaiveSIMDLoop};
+                                    init) where {SAFE}
+    (; neighborhood_search, point_coords, neighbor_coords) = neighbors
+    (; cell_list) = neighborhood_search
+    (; first_bin_index) = cell_list.cells
+
+    # The cell of the point in the grid of the neighbor point set.
+    cell = cell_coords(point_coords, neighborhood_search)
+
+    # All rows of neighboring cells exist only if the cell is not in the padding layer.
+    # This also throws the usual error for coordinates that are NaN or outside the grid.
+    SAFE && check_cell_bounds(cell_list, cell)
+
+    # Keep one partial result per SIMD lane across all blocks.
+    # The lanes are only reduced once per point.
+    result = to_lanes(Val(BLOCK_SIZE), init)
+
+    # The partial result of the remaining points, which are computed one by one.
+    result_scalar = init
+
+    # Loop over rows of three neighboring cells in the first dimension.
+    for row in neighboring_rows(cell)
+        # The rows have been bounds checked with `check_cell_bounds` above.
+        first_cell = @inbounds cell_index(cell_list, Tuple(row))
+
+        # The points of the row are contiguous because the points are sorted by cell.
+        first_point = Int(@inbounds first_bin_index[first_cell])
+        range_end = Int(@inbounds first_bin_index[first_cell + 3])
+
+        # Blocks of `BLOCK_SIZE` consecutive points.
+        while first_point + BLOCK_SIZE <= range_end
+            result = full_block_neighbors(f, op, result, neighbors, first_point)
+            first_point += BLOCK_SIZE
+        end
+
+        # The remaining points of the range.
+        for neighbor in first_point:(range_end - 1)
+            result_scalar = scalar_neighbor(f, op, result_scalar, neighbors, neighbor)
+        end
+    end
+
+    return @inline op(reduce_lanes(op, result, Val(BLOCK_SIZE)), result_scalar)
+end
+
+@inline function neighboring_rows(cell::NTuple{NDIMS}) where {NDIMS}
+    # For `cell = (x, y, z)`, this returns the Cartesian indices of the first cells
+    # of the rows of three neighboring cells in the first dimension,
+    # {x-1} × {y-1, y, y+1} × {z-1, z, z+1}.
+    # In 2D, it correspondingly returns {x-1} × {y-1, y, y+1}.
+    # The three cells of a row are contiguous in the sorted points.
+    range_x = (cell[1] - 1):(cell[1] - 1)
+    range_yz = @inline(i -> (cell[i + 1] - 1):(cell[i + 1] + 1))
+    return CartesianIndices((range_x, ntuple(range_yz, Val(NDIMS - 1))...))
+end
+
+# Compute all `BLOCK_SIZE` points starting at `first_point` at once with SIMD instructions
+# and combine the results of the neighbors with `result`.
+# Blocks that don't contain any neighbors (within the search radius) are skipped.
+@inline function full_block_neighbors(f, op, result, neighbors, first_point)
+    (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
+
+    NDIMS = ndims(neighborhood_search)
+    ELTYPE = eltype(neighborhood_search)
+    search_radius2 = search_radius(neighborhood_search)^2
+
+    # Neighbor becomes a `LaneIndices`, so everything below is computed for all
+    # `BLOCK_SIZE` neighbors at once with SIMD instructions.
+    neighbor = ContiguousLanes{BLOCK_SIZE}(first_point)
+
+    # All neighbors have been bounds checked in `foreach_point_inner`.
+    neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
+                                                      neighbor)
+
+    # Convert to the type of the search radius after computing the difference.
+    pos_diff = Lanes{BLOCK_SIZE, ELTYPE}.(point_coords - neighbor_point_coords)
+    distance2 = dot(pos_diff, pos_diff)
+    is_neighbor = distance2 <= search_radius2
+
+    # Skip the block if no point is a neighbor.
+    any(is_neighbor.data) || return result
+
+    # Use a valid dummy distance (`search_radius`) for points that are not neighbors.
+    # Their results are discarded below.
+    distance = sqrt(ifelse(is_neighbor, distance2, search_radius2))
+
+    value = @inline f(point, neighbor, pos_diff, distance)
+
+    # Don't update the results of the lanes that are not neighbors.
+    # Masking (`ifelse`) after `op` compiles to masked operations (for example, one masked
+    # addition per component with AVX-512). Replacing the values of these lanes
+    # by `init` before `op` would need an extra select per component.
+    return ifelse(is_neighbor, @inline(op(result, value)), result)
+end
+
+# The regular scalar neighbor loop for a single candidate point.
+@inline function scalar_neighbor(f, op, result, neighbors, neighbor)
+    (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
+
+    NDIMS = ndims(neighborhood_search)
+    ELTYPE = eltype(neighborhood_search)
+
+    # All neighbors have been bounds checked in `foreach_point_inner`
+    neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
+                                                      neighbor)
+
+    pos_diff = convert.(ELTYPE, point_coords - neighbor_point_coords)
+    distance2 = dot(pos_diff, pos_diff)
+
+    distance2 <= search_radius(neighborhood_search)^2 || return result
+
+    distance = sqrt(distance2)
+
+    return @inline op(result, f(point, neighbor, pos_diff, distance))
+end

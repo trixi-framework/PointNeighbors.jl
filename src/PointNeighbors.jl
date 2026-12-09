@@ -13,6 +13,7 @@ using Polyester: Polyester
 using SIMD: SIMD, Vec, vload, vifelse, vgather
 
 include("util.jl")
+include("simd_loops.jl")
 include("vector_of_vectors.jl")
 include("neighborhood_search.jl")
 include("nhs_trivial.jl")
@@ -20,6 +21,7 @@ include("cell_lists/cell_lists.jl")
 include("nhs_grid.jl")
 include("nhs_combined_grid.jl")
 include("lanes.jl")
+include("nhs_grid_simd_naive.jl")
 include("nhs_precomputed.jl")
 include("nhs_tree.jl")
 include("gpu.jl")
@@ -40,5 +42,6 @@ export initialize!, update!, initialize_grid!, update_grid!
 export SerialBackend, PolyesterBackend, ThreadsDynamicBackend, ThreadsStaticBackend,
        default_backend
 export PeriodicBox, copy_neighborhood_search
+export AbstractSIMDLoop, AutoSIMDLoop, NoSIMDLoop, NaiveSIMDLoop
 
 end # module PointNeighbors

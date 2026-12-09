@@ -301,7 +301,7 @@ end
 """
     foreach_point(f, system_coords, neighbor_coords, neighborhood_search;
                   parallelization_backend = default_backend(system_coords),
-                  points = axes(system_coords, 2))
+                  points = axes(system_coords, 2), simd = Val(false))
 
 Loop over all `points` and execute `f(i, neighbors)` for each point `i`, where `neighbors`
 is an object that can be passed to [`mapreduce_neighbor`](@ref) to loop over all neighbors
@@ -340,23 +340,46 @@ end
                              specified backend. By default, the backend is selected
                              automatically based on the type of `system_coords`.
                              See [`@threaded`](@ref) for a list of available backends.
+- `simd = Val(false)`: Pass `Val(true)` to allow a SIMD-vectorized neighbor loop.
+                       The loop is selected with the `simd_loop` keyword of the
+                       neighborhood search (see [`AbstractSIMDLoop`](@ref)).
+                       SIMD-vectorized loops are only available on CPUs for a
+                       pair of point sets of a [`CombinedGridNeighborhoodSearch`](@ref)
+                       (see [`grid_nhs_pair`](@ref)) of
+                       [`SortingGridNeighborhoodSearch`](@ref)es without periodicity.
+                       Otherwise, the regular scalar neighbor loop is used.
+                       With SIMD vectorization, the function passed to
+                       [`mapreduce_neighbor`](@ref) is then called
+                       once for several neighbors, with `PointNeighbors.Lanes` instead of
+                       real numbers and `PointNeighbors.LaneIndices` instead of the
+                       neighbor index. Therefore, it must be generic over `Real` and
+                       must not contain branches that depend on the neighbor.
+                       See [`PointNeighbors.Lanes`](@ref) and
+                       [`PointNeighbors.LaneIndices`](@ref) for more information.
+                       This function is also evaluated for points that are not
+                       neighbors, and the results are discarded.
+                       Therefore, it must not have side effects and must not
+                       throw for any pair of points.
+                       `init` must be the identity element of `op`.
 
 See also [`foreach_point_unsafe`](@ref), [`initialize!`](@ref), [`update!`](@ref).
 """
 function foreach_point(f::T, system_coords, neighbor_coords, neighborhood_search;
                        parallelization_backend::ParallelizationBackend = default_backend(system_coords),
-                       points = axes(system_coords, 2)) where {T}
+                       points = axes(system_coords, 2), simd = Val(false)) where {T}
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
+    loop = select_simd_loop(simd, neighborhood_search, system_coords, neighbor_coords,
+                            parallelization_backend)
     foreach_point_inner(f, system_coords, neighbor_coords, neighborhood_search,
-                        parallelization_backend, points, Val(true))
+                        parallelization_backend, points, Val(true), loop)
 end
 
 """
     foreach_point_unsafe(f, system_coords, neighbor_coords, neighborhood_search;
                          parallelization_backend = default_backend(system_coords),
-                         points = axes(system_coords, 2))
+                         points = axes(system_coords, 2), simd = Val(false))
 
 Like [`foreach_point`](@ref), but the neighbor loops of [`mapreduce_neighbor`](@ref)
 skip **all** bounds checks.
@@ -373,41 +396,46 @@ See [`foreach_neighbor_unsafe`](@ref) for more details on which bounds checks ar
 """
 function foreach_point_unsafe(f::T, system_coords, neighbor_coords, neighborhood_search;
                               parallelization_backend::ParallelizationBackend = default_backend(system_coords),
-                              points = axes(system_coords, 2)) where {T}
+                              points = axes(system_coords, 2), simd = Val(false)) where {T}
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
+    loop = select_simd_loop(simd, neighborhood_search, system_coords, neighbor_coords,
+                            parallelization_backend)
     foreach_point_inner(f, system_coords, neighbor_coords, neighborhood_search,
-                        parallelization_backend, points, Val(false))
+                        parallelization_backend, points, Val(false), loop)
 end
 
 # The neighbors of a single point, as passed to the function `f` in `foreach_point`.
 # `SAFE` determines whether the neighbor loop in `mapreduce_neighbor` performs bounds checks.
-struct NeighborsOfPoint{SAFE, NC, NHS, P, PC}
+# `LOOP` is the type of the loop (see `AbstractSIMDLoop`) that `mapreduce_neighbor` uses:
+# `NoSIMDLoop` for the regular scalar neighbor loop or `NaiveSIMDLoop`.
+struct NeighborsOfPoint{SAFE, LOOP, NC, NHS, P, PC}
     neighbor_coords     :: NC
     neighborhood_search :: NHS
     point               :: P
     point_coords        :: PC
 
-    function NeighborsOfPoint{SAFE}(neighbor_coords, neighborhood_search,
-                                    point, point_coords) where {SAFE}
-        new{SAFE, typeof(neighbor_coords), typeof(neighborhood_search), typeof(point),
-            typeof(point_coords)}(neighbor_coords, neighborhood_search, point,
-                                  point_coords)
+    function NeighborsOfPoint{SAFE, LOOP}(neighbor_coords, neighborhood_search,
+                                          point, point_coords) where {SAFE, LOOP}
+        new{SAFE, LOOP, typeof(neighbor_coords), typeof(neighborhood_search),
+            typeof(point), typeof(point_coords)}(neighbor_coords, neighborhood_search,
+                                                 point, point_coords)
     end
 end
 
 # Generic version, which loops over all points and calls the regular neighbor loop.
-# Neighborhood searches can specialize this function.
+# Neighborhood searches specialize this function for the SIMD loops that they implement
+# (see `select_simd_loop`).
 @inline function foreach_point_inner(f, system_coords, neighbor_coords,
                                      neighborhood_search, parallelization_backend,
-                                     points, ::Val{SAFE}) where {SAFE}
+                                     points, ::Val{SAFE}, simd_loop) where {SAFE}
     @threaded parallelization_backend for point in points
         # `points` has been bounds checked in `foreach_point`
         point_coords = @inbounds extract_svector(system_coords,
                                                  Val(ndims(neighborhood_search)), point)
-        neighbors = NeighborsOfPoint{SAFE}(neighbor_coords, neighborhood_search,
-                                           point, point_coords)
+        neighbors = NeighborsOfPoint{SAFE, NoSIMDLoop}(neighbor_coords, neighborhood_search,
+                                                       point, point_coords)
 
         @inline f(point, neighbors)
     end
@@ -432,7 +460,8 @@ This function skips bounds checks if `neighbors` was provided by
 [`foreach_point_unsafe`](@ref) instead of [`foreach_point`](@ref).
 See [`foreach_neighbor_unsafe`](@ref) for more details on which bounds checks are skipped.
 """
-@inline function mapreduce_neighbor(f, op, neighbors::NeighborsOfPoint{true}; init)
+@inline function mapreduce_neighbor(f, op, neighbors::NeighborsOfPoint{true, NoSIMDLoop};
+                                    init)
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
 
     # No `@inbounds` here, so all bounds checks in the neighbor loop are performed.
@@ -440,7 +469,8 @@ See [`foreach_neighbor_unsafe`](@ref) for more details on which bounds checks ar
                              point_coords, search_radius(neighborhood_search), init)
 end
 
-@inline function mapreduce_neighbor(f, op, neighbors::NeighborsOfPoint{false}; init)
+@inline function mapreduce_neighbor(f, op, neighbors::NeighborsOfPoint{false, NoSIMDLoop};
+                                    init)
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
 
     @inbounds mapreduce_neighbor_inner(f, op, neighbor_coords, neighborhood_search, point,
