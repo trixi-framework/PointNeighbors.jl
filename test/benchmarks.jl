@@ -126,8 +126,13 @@
         grid_nhs = create_full_grid_neighborhood_search(size)
         combined_grid_nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([grid_nhs]))
 
+        # Compare the regular neighbor loop with the SIMD-vectorized one.
+        simd_loops = (NoSIMDLoop(), NaiveSIMDLoop())
+
         @testset verbose=true "`benchmark_wcsph` with sorting and combined NHS" begin
             @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2)
+            @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2;
+                                                          simd_loops)
             @trixi_test_nowarn run_benchmark(benchmark_wcsph, size, 2, [combined_grid_nhs])
         end
 
@@ -138,6 +143,8 @@
             # particle sorting is released and the compat bounds are adjusted accordingly.
             if isdefined(TrixiParticles, :ParticleSorting)
                 @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2)
+                @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph_rhs, size, 2;
+                                                              simd_loops)
                 @trixi_test_nowarn run_benchmark(benchmark_wcsph_rhs, size, 2,
                                                  [combined_grid_nhs])
             end
