@@ -1,0 +1,89 @@
+"""
+    AbstractSIMDLoop
+
+Abstract supertype of the options for the `simd_loop` keyword of the neighborhood searches,
+which selects the neighbor loop of [`foreach_point`](@ref) with `simd = Val(true)`:
+- [`AutoSIMDLoop()`](@ref AutoSIMDLoop): Automatically choose the fastest available loop.
+- [`NoSIMDLoop()`](@ref NoSIMDLoop): Always use the regular scalar neighbor loop.
+- [`NaiveSIMDLoop()`](@ref NaiveSIMDLoop): A straightforward SIMD-vectorized neighbor loop.
+
+The choice only matters for neighborhood searches that implement SIMD-vectorized loops
+(see [`foreach_point`](@ref)). All other neighborhood searches always use the regular
+neighbor loop.
+"""
+abstract type AbstractSIMDLoop end
+
+"""
+    AutoSIMDLoop()
+
+Option for the `simd_loop` keyword of the neighborhood searches.
+[`foreach_point`](@ref) with `simd = Val(true)` uses the fastest SIMD-vectorized neighbor
+loop that is available for the neighborhood search implementation.
+If no SIMD-vectorized loop is available, the regular scalar neighbor loop is used.
+This is the default.
+
+See also [`AbstractSIMDLoop`](@ref).
+"""
+struct AutoSIMDLoop <: AbstractSIMDLoop end
+
+"""
+    NoSIMDLoop()
+
+Option for the `simd_loop` keyword of the neighborhood searches.
+[`foreach_point`](@ref) always uses the regular scalar neighbor loop, even with
+`simd = Val(true)`.
+
+See also [`AbstractSIMDLoop`](@ref).
+"""
+struct NoSIMDLoop <: AbstractSIMDLoop end
+
+"""
+    NaiveSIMDLoop()
+
+Option for the `simd_loop` keyword of a [`SortingGridNeighborhoodSearch`](@ref) without
+periodicity.
+[`foreach_point`](@ref) with `simd = Val(true)` uses the straightforward SIMD-vectorized
+neighbor loop on CPUs for a pair of point sets of a [`CombinedGridNeighborhoodSearch`](@ref)
+(see [`grid_nhs_pair`](@ref)).
+For each point, the candidate neighbors in the neighboring cells are loaded in blocks of
+consecutive points with SIMD loads, and the function passed to
+[`mapreduce_neighbor`](@ref) is called once for all neighbors of a block.
+On GPUs, the regular neighbor loop is used.
+
+See also [`AbstractSIMDLoop`](@ref).
+"""
+struct NaiveSIMDLoop <: AbstractSIMDLoop end
+
+# The `simd_loop` of a neighborhood search (see `AbstractSIMDLoop`).
+# Neighborhood searches without this option always use the regular neighbor loop.
+@inline simd_loop(neighborhood_search) = NoSIMDLoop()
+
+# The neighbor loop that `foreach_point` uses. The result is known at compile time.
+# With `simd = Val(false)`, the regular loop is always used.
+@inline function select_simd_loop(::Val{false}, neighborhood_search, system_coords,
+                                  neighbor_coords, parallelization_backend)
+    return NoSIMDLoop()
+end
+
+# With `simd = Val(true)`, use the `simd_loop` of the neighborhood search.
+@inline function select_simd_loop(::Val{true}, neighborhood_search, system_coords,
+                                  neighbor_coords, parallelization_backend)
+    return select_simd_loop(simd_loop(neighborhood_search), neighborhood_search,
+                            system_coords, neighbor_coords, parallelization_backend)
+end
+
+# Neighborhood searches specialize this function for the SIMD loops that they implement.
+# All other combinations use the regular loop.
+@inline function select_simd_loop(::AbstractSIMDLoop, neighborhood_search, system_coords,
+                                  neighbor_coords, parallelization_backend)
+    return NoSIMDLoop()
+end
+
+# Explicitly selected SIMD loops that can never be used with a neighborhood search
+# throw an error when the neighborhood search is created.
+check_simd_loop(::Union{AutoSIMDLoop, NoSIMDLoop}, neighborhood_search) = nothing
+
+function check_simd_loop(simd_loop, neighborhood_search)
+    throw(ArgumentError("`$(nameof(typeof(simd_loop)))()` is not supported by " *
+                        "this neighborhood search"))
+end
