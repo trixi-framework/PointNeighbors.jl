@@ -31,8 +31,8 @@ n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) -
 
 # Use the naive SIMD loop for sorted points on CPUs.
 @inline function select_simd_loop(::Union{AutoSIMDLoop, NaiveSIMDLoop},
-                                  ::GridNHSPair{<:SortedGridNHS}, system_coords,
-                                  neighbor_coords, ::AbstractThreadingBackend)
+                                  ::GridNHSPair{<:SortedGridNHS},
+                                  ::AbstractThreadingBackend)
     return NaiveSIMDLoop()
 end
 

@@ -60,22 +60,22 @@ struct NaiveSIMDLoop <: AbstractSIMDLoop end
 
 # The neighbor loop that `foreach_point` uses. The result is known at compile time.
 # With `simd = Val(false)`, the regular loop is always used.
-@inline function select_simd_loop(::Val{false}, neighborhood_search, system_coords,
-                                  neighbor_coords, parallelization_backend)
+@inline function select_simd_loop(::Val{false}, neighborhood_search,
+                                  parallelization_backend)
     return NoSIMDLoop()
 end
 
 # With `simd = Val(true)`, use the `simd_loop` of the neighborhood search.
-@inline function select_simd_loop(::Val{true}, neighborhood_search, system_coords,
-                                  neighbor_coords, parallelization_backend)
+@inline function select_simd_loop(::Val{true}, neighborhood_search,
+                                  parallelization_backend)
     return select_simd_loop(simd_loop(neighborhood_search), neighborhood_search,
-                            system_coords, neighbor_coords, parallelization_backend)
+                            parallelization_backend)
 end
 
 # Neighborhood searches specialize this function for the SIMD loops that they implement.
 # All other combinations use the regular loop.
-@inline function select_simd_loop(::AbstractSIMDLoop, neighborhood_search, system_coords,
-                                  neighbor_coords, parallelization_backend)
+@inline function select_simd_loop(::AbstractSIMDLoop, neighborhood_search,
+                                  parallelization_backend)
     return NoSIMDLoop()
 end
 
