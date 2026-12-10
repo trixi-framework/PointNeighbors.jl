@@ -438,11 +438,9 @@ end;
 
         # The loop that is used with `simd = Val(true)`.
         expected_loop = simd_loop isa NoSIMDLoop ? NoSIMDLoop() : NaiveSIMDLoop()
-        @test PointNeighbors.select_simd_loop(Val(true), pair, system_coords,
-                                              neighbor_coords,
+        @test PointNeighbors.select_simd_loop(Val(true), pair,
                                               PolyesterBackend()) === expected_loop
-        @test PointNeighbors.select_simd_loop(Val(false), pair, system_coords,
-                                              neighbor_coords,
+        @test PointNeighbors.select_simd_loop(Val(false), pair,
                                               PolyesterBackend()) === NoSIMDLoop()
 
         results_expected = neighbor_sums_expected(system_coords, neighbor_coords,

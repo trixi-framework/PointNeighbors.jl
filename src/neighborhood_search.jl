@@ -370,8 +370,7 @@ function foreach_point(f::T, system_coords, neighbor_coords, neighborhood_search
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
-    loop = select_simd_loop(simd, neighborhood_search, system_coords, neighbor_coords,
-                            parallelization_backend)
+    loop = select_simd_loop(simd, neighborhood_search, parallelization_backend)
     foreach_point_inner(f, system_coords, neighbor_coords, neighborhood_search,
                         parallelization_backend, points, Val(true), loop)
 end
@@ -400,8 +399,7 @@ function foreach_point_unsafe(f::T, system_coords, neighbor_coords, neighborhood
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
-    loop = select_simd_loop(simd, neighborhood_search, system_coords, neighbor_coords,
-                            parallelization_backend)
+    loop = select_simd_loop(simd, neighborhood_search, parallelization_backend)
     foreach_point_inner(f, system_coords, neighbor_coords, neighborhood_search,
                         parallelization_backend, points, Val(false), loop)
 end
