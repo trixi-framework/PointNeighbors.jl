@@ -132,7 +132,6 @@
 
         B = reshape(collect(1.0:36.0), 3, 12)
         @test values(B[2, neighbor]) === Tuple(B[2, neighbor_range])
-        @test values(B[neighbor]) === Tuple(B[neighbor_range])
         @test values(PermutedDimsArray(copy(B'), (2, 1))[2, neighbor]) === Tuple(B[2, neighbor_range])
         @test values(copy(B')[neighbor, 2]) === Tuple(B[2, neighbor_range])
         # Parents without a method of `getindex` for `LaneIndices` fail,
@@ -142,7 +141,8 @@
 
         C = reshape(collect(1.0:60.0), 3, 2, 10)
         @test values(C[2, 2, neighbor]) === Tuple(C[2, 2, neighbor_range])
-        @test values(C[neighbor]) === Tuple(C[neighbor_range])
+        # Linear indexing is only supported for vectors.
+        @test_throws ArgumentError B[neighbor]
 
         # Other element types.
         @test values(Float32.(A)[neighbor]) === Tuple(Float32.(A[neighbor_range]))
@@ -159,7 +159,6 @@
         # Bounds checks.
         @test_throws BoundsError A[ContiguousLanes{4}(8)]
         @test_throws BoundsError B[1, ContiguousLanes{4}(0)]
-        @test_throws BoundsError B[ContiguousLanes{4}(34)]
         @test_throws BoundsError copy(B')[ContiguousLanes{4}(10), 1]
         B_soa = PermutedDimsArray(copy(B'), (2, 1))
         @test_throws BoundsError B_soa[1, ContiguousLanes{4}(10)]

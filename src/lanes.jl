@@ -55,7 +55,7 @@ struct LaneMask{N}
 end
 
 """
-    LaneIndices{N} <: Integer
+    LaneIndices{N} <: Real
 
 The indices of `N` neighbors, which the SIMD-vectorized neighbor loops pass to the neighbor
 function instead of a single neighbor index.
@@ -67,7 +67,7 @@ TODO (do we need this?): This is implemented for `Array`s of SIMD-compatible num
 All other arrays throw an `ArgumentError`. They need a method of `getindex` for
 `LaneIndices`, which can use [`unsafe_load_lanes`](@ref).
 """
-abstract type LaneIndices{N} <: Integer end
+abstract type LaneIndices{N} <: Real end
 
 """
     ContiguousLanes{N} <: LaneIndices{N}
@@ -118,10 +118,6 @@ end
                                    ::Type{Lanes{N, T}}) where {N, T}
     return Lanes{N, promote_type(T, Int)}
 end
-
-# Base implements `+`, `-`, `*`, etc. of two `Integer`s (like an `Int` and a `LaneIndices`)
-# with a conversion with `%` to the promoted type (like `x % Float32`).
-@inline Base.rem(x::Integer, ::Type{Lanes{N, T}}) where {N, T} = Lanes{N, T}(x)
 
 @inline Base.zero(::Type{Lanes{N, T}}) where {N, T} = Lanes(zero(Vec{N, T}))
 @inline Base.one(::Type{Lanes{N, T}}) where {N, T} = Lanes(one(Vec{N, T}))
@@ -338,31 +334,49 @@ end
 # ==========================================================================================
 # `getindex` for `LaneIndices`
 # ==========================================================================================
-# Linear indexing
-@propagate_inbounds function Base.getindex(A::Array{<:SIMDScalar},
+# Arrays that are stored in memory (`DenseArray`s), like `Array`s and the `PtrArray`s
+# of StrideArraysCore.jl. For `Array`s, all strides of 1 are known at compile time.
+# Linear indexing is only supported for vectors.
+@propagate_inbounds function Base.getindex(A::DenseVector{<:SIMDScalar},
                                            neighbor::LaneIndices)
     @boundscheck checkbounds(A, neighbor)
+
+    # Rows of `PtrArray`s are `PtrArray`s with a stride.
+    if stride(A, 1) != 1
+        return GC.@preserve A unsafe_gather_lanes(pointer(A), Int(stride(A, 1)), neighbor)
+    end
+
     return GC.@preserve A unsafe_load_lanes(pointer(A), neighbor)
 end
 
-@propagate_inbounds function Base.getindex(A::Matrix{<:SIMDScalar}, i::Int,
+@propagate_inbounds function Base.getindex(A::DenseMatrix{<:SIMDScalar}, i::Int,
                                            neighbor::LaneIndices)
     @boundscheck checkbounds(A, i, neighbor)
-    return GC.@preserve A unsafe_gather_lanes(pointer(A, i), size(A, 1), neighbor)
+    ptr = pointer(A) + sizeof(eltype(A)) * stride(A, 1) * (i - 1)
+
+    return GC.@preserve A unsafe_gather_lanes(ptr, Int(stride(A, 2)), neighbor)
 end
 
-# A matrix column is contiguous in memory, so it can be a SIMD load for `ContiguousLanes`.
-@propagate_inbounds function Base.getindex(A::Matrix{<:SIMDScalar}, neighbor::LaneIndices,
-                                           j::Int)
-    @boundscheck checkbounds(A, neighbor, j)
-    return GC.@preserve A unsafe_load_lanes(pointer(A, 1 + size(A, 1) * (j - 1)), neighbor)
+# Columns are loaded with a SIMD load, so they must be contiguous in memory.
+# Note: we could also gather in the strided case, but this is currently not needed.
+@propagate_inbounds function Base.getindex(A::DenseMatrix{<:SIMDScalar},
+                                           neighbor::LaneIndices, j::Int)
+    @boundscheck begin
+        checkbounds(A, neighbor, j)
+        stride(A, 1) == 1 || throw(ArgumentError("columns must be contiguous in memory"))
+    end
+    ptr = pointer(A) + sizeof(eltype(A)) * stride(A, 2) * (j - 1)
+
+    return GC.@preserve A unsafe_load_lanes(ptr, neighbor)
 end
 
-@propagate_inbounds function Base.getindex(A::Array{<:SIMDScalar, 3}, i::Int, j::Int,
+@propagate_inbounds function Base.getindex(A::DenseArray{<:SIMDScalar, 3}, i::Int, j::Int,
                                            neighbor::LaneIndices)
     @boundscheck checkbounds(A, i, j, neighbor)
-    return GC.@preserve A unsafe_gather_lanes(pointer(A, i + (j - 1) * size(A, 1)),
-                                              size(A, 1) * size(A, 2), neighbor)
+    offset = stride(A, 1) * (i - 1) + stride(A, 2) * (j - 1)
+    ptr = pointer(A) + sizeof(eltype(A)) * offset
+
+    return GC.@preserve A unsafe_gather_lanes(ptr, Int(stride(A, 3)), neighbor)
 end
 
 # Structure-of-arrays layout: the transpose of an `n × K` matrix.
