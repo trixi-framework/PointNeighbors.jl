@@ -133,8 +133,8 @@ Base.show(io::IO, x::SIMDBool) = print(io, "SIMDBool", Tuple(x.data))
 
 # Arithmetic. Mixed arguments are promoted by the generic methods of `Base`
 # and the `promote_rule`s above.
-# `+`, `-`, `*`, `/` are implemented with fastmath flags below.
-for op in (:min, :max)
+# For floating-point numbers, `+`, `-`, `*`, `/` are implemented with fastmath flags below.
+for op in (:+, :-, :*, :/, :min, :max)
     @eval @inline function Base.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
         return SIMDReal($op(a.data, b.data))
     end
