@@ -428,8 +428,10 @@ end;
         end
     end
 
-    simd_loops = (AutoSIMDLoop(), NaiveSIMDLoop(), NoSIMDLoop())
-    @testset "SIMD Loop $(nameof(typeof(simd_loop)))" for simd_loop in simd_loops
+    # Block size 4 is cut differently into blocks and remaining scalar points.
+    simd_loops = (AutoSIMDLoop(), AutoSIMDLoop(block_size = 4), NaiveSIMDLoop(),
+                  NaiveSIMDLoop(block_size = 4), NoSIMDLoop())
+    @testset "SIMD Loop $(typeof(simd_loop))" for simd_loop in simd_loops
         nhs_ = sorting_nhs(coords, search_radius; simd_loop)
         system_coords, _ = sorted_coords(nhs_, coords, 1)
         neighbor_coords, _ = sorted_coords(nhs_, coords, 2)
@@ -437,7 +439,12 @@ end;
         @test PointNeighbors.simd_loop(pair) === simd_loop
 
         # The loop that is used with `simd = Val(true)`.
-        expected_loop = simd_loop isa NoSIMDLoop ? NoSIMDLoop() : NaiveSIMDLoop()
+        # `AutoSIMDLoop` selects the naive SIMD loop with the same block size.
+        if simd_loop isa AutoSIMDLoop
+            expected_loop = NaiveSIMDLoop(block_size = PointNeighbors.block_size(simd_loop))
+        else
+            expected_loop = simd_loop
+        end
         @test PointNeighbors.select_simd_loop(Val(true), pair,
                                               PolyesterBackend()) === expected_loop
         @test PointNeighbors.select_simd_loop(Val(false), pair,
@@ -453,6 +460,19 @@ end;
             @test all(is_blocked) == is_simd
             @test any(is_blocked) == is_simd
             test_results(results, results_expected)
+        end
+    end
+
+    @testset "SIMD Loop Block Size" begin
+        @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop)
+            @test SIMDLoop() === SIMDLoop{8}()
+            @test SIMDLoop(block_size = 16) === SIMDLoop{16}()
+            @test PointNeighbors.block_size(SIMDLoop(block_size = 4)) == 4
+
+            message = "`block_size` must be a positive `Int`"
+            @test_throws message SIMDLoop(block_size = 0)
+            @test_throws message SIMDLoop(block_size = 8.0)
+            @test_throws message SIMDLoop(block_size = Int32(8))
         end
     end
 
@@ -480,13 +500,14 @@ end;
     end
 
     @testset "Copy with SIMD Loop" begin
+        simd_loop = NaiveSIMDLoop(block_size = 4)
         template = SortingGridNeighborhoodSearch{3}(; min_corner = (0.0, 0.0, 0.0),
                                                     max_corner = (1.0, 1.0, 1.0),
-                                                    simd_loop = NaiveSIMDLoop())
-        @test copy_neighborhood_search(template, 0.1, 10).simd_loop === NaiveSIMDLoop()
+                                                    simd_loop)
+        @test copy_neighborhood_search(template, 0.1, 10).simd_loop === simd_loop
 
         combined = CombinedGridNeighborhoodSearch(template, 0.1, (10, 20))
-        @test all(search -> search.simd_loop === NaiveSIMDLoop(), combined.searches)
+        @test all(search -> search.simd_loop === simd_loop, combined.searches)
     end
 
     @testset "Update" begin

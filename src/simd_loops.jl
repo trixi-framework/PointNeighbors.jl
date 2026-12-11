@@ -14,7 +14,7 @@ neighbor loop.
 abstract type AbstractSIMDLoop end
 
 """
-    AutoSIMDLoop()
+    AutoSIMDLoop(; block_size = 8)
 
 Option for the `simd_loop` keyword of the neighborhood searches.
 [`foreach_point`](@ref) with `simd = Val(true)` uses the fastest SIMD-vectorized neighbor
@@ -22,9 +22,21 @@ loop that is available for the neighborhood search implementation.
 If no SIMD-vectorized loop is available, the regular scalar neighbor loop is used.
 This is the default.
 
+# Keywords
+- `block_size = 8`: The block size of the selected SIMD-vectorized loop
+                    (see [`NaiveSIMDLoop`](@ref)).
+
 See also [`AbstractSIMDLoop`](@ref).
 """
-struct AutoSIMDLoop <: AbstractSIMDLoop end
+struct AutoSIMDLoop{BLOCK_SIZE} <: AbstractSIMDLoop
+    function AutoSIMDLoop{BLOCK_SIZE}() where {BLOCK_SIZE}
+        check_block_size(BLOCK_SIZE)
+
+        return new{BLOCK_SIZE}()
+    end
+end
+
+AutoSIMDLoop(; block_size = 8) = AutoSIMDLoop{block_size}()
 
 """
     NoSIMDLoop()
@@ -38,7 +50,7 @@ See also [`AbstractSIMDLoop`](@ref).
 struct NoSIMDLoop <: AbstractSIMDLoop end
 
 """
-    NaiveSIMDLoop()
+    NaiveSIMDLoop(; block_size = 8)
 
 Option for the `simd_loop` keyword of a [`SortingGridNeighborhoodSearch`](@ref) without
 periodicity.
@@ -50,9 +62,33 @@ consecutive points with SIMD loads, and the function passed to
 [`mapreduce_neighbor`](@ref) is called once for all neighbors of a block.
 On GPUs, the regular neighbor loop is used.
 
+# Keywords
+- `block_size = 8`: The number of consecutive candidate points of each block, which is the
+                    number of SIMD lanes of the values passed to the function of
+                    [`mapreduce_neighbor`](@ref).
+                    The remaining points of each row of cells (fewer than `block_size`) are
+                    computed by the regular scalar loop.
+
 See also [`AbstractSIMDLoop`](@ref).
 """
-struct NaiveSIMDLoop <: AbstractSIMDLoop end
+struct NaiveSIMDLoop{BLOCK_SIZE} <: AbstractSIMDLoop
+    function NaiveSIMDLoop{BLOCK_SIZE}() where {BLOCK_SIZE}
+        check_block_size(BLOCK_SIZE)
+
+        return new{BLOCK_SIZE}()
+    end
+end
+
+NaiveSIMDLoop(; block_size = 8) = NaiveSIMDLoop{block_size}()
+
+function check_block_size(block_size)
+    if !(block_size isa Int && block_size > 0)
+        throw(ArgumentError("`block_size` must be a positive `Int`"))
+    end
+end
+
+@inline block_size(::AutoSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
+@inline block_size(::NaiveSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
 
 # The `simd_loop` of a neighborhood search (see `AbstractSIMDLoop`).
 # Neighborhood searches without this option always use the regular neighbor loop.

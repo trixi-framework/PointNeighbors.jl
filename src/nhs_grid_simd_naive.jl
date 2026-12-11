@@ -6,9 +6,10 @@
 # - Since the points are sorted by cell, the three cells next to each other in the first
 #   dimension are one contiguous range of points. Every point loops over the 3^(NDIMS - 1)
 #   ranges of its neighboring cells.
-# - Each range is cut into blocks of `BLOCK_SIZE` consecutive points, whose values are loaded
-#   with SIMD loads. For each block, the distances of all points are computed at once, and
-#   the neighbor function is only called when at least one point of the block is a neighbor.
+# - Each range is cut into blocks of `N` consecutive points for a `NaiveSIMDLoop{N}`),
+#   whose values are loaded with SIMD loads. For each block, the distances
+#   of all points are computed at once, and the neighbor function is only called when at
+#   least one point of the block is a neighbor.
 #   It is then called once for all points of the block with `Lanes` (see `lanes.jl`).
 #   The results of the points that are not neighbors are discarded.
 # - Each SIMD lane keeps its own partial result across all blocks, and the lanes are only
@@ -17,7 +18,6 @@
 #   regular scalar loop.
 #
 # TODO references
-const BLOCK_SIZE = 8
 
 # A `SortingGridNeighborhoodSearch` on CPUs without periodicity.
 const SortedGridNHS = GridNeighborhoodSearch{<:Any, <:Any,
@@ -29,11 +29,16 @@ const SortedGridNHS = GridNeighborhoodSearch{<:Any, <:Any,
 # Points that are not assigned to a cell (inactive points) are stored at the end.
 n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) - 1
 
-# Use the naive SIMD loop for sorted points on CPUs.
-@inline function select_simd_loop(::Union{AutoSIMDLoop, NaiveSIMDLoop},
-                                  ::GridNHSPair{<:SortedGridNHS},
+# Use the naive SIMD loop for sorted points on CPUs and keep the block size
+# of the `AutoSIMDLoop`.
+@inline function select_simd_loop(simd_loop::AutoSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
                                   ::AbstractThreadingBackend)
-    return NaiveSIMDLoop()
+    return NaiveSIMDLoop{block_size(simd_loop)}()
+end
+
+@inline function select_simd_loop(simd_loop::NaiveSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
+                                  ::AbstractThreadingBackend)
+    return simd_loop
 end
 
 function check_simd_loop(::NaiveSIMDLoop, neighborhood_search::GridNeighborhoodSearch)
@@ -47,7 +52,8 @@ end
 @inline function foreach_point_inner(f, system_coords, neighbor_coords,
                                      neighborhood_search::GridNHSPair{<:SortedGridNHS},
                                      parallelization_backend::AbstractThreadingBackend,
-                                     points, ::Val{SAFE}, ::NaiveSIMDLoop) where {SAFE}
+                                     points, ::Val{SAFE},
+                                     ::LOOP) where {SAFE, LOOP <: NaiveSIMDLoop}
     (; neighbor_search) = neighborhood_search
 
     if eltype(system_coords) != eltype(neighbor_coords)
@@ -67,8 +73,8 @@ end
 
         # No preparation necessary for the naive SIMD loop. Just set the flag of
         # `NeighborsOfPoint` to use the SIMD loop in `mapreduce_neighbor`.
-        neighbors = NeighborsOfPoint{SAFE, NaiveSIMDLoop}(neighbor_coords, neighbor_search,
-                                                          point, point_coords)
+        neighbors = NeighborsOfPoint{SAFE, LOOP}(neighbor_coords, neighbor_search,
+                                                 point, point_coords)
         @inline f(point, neighbors)
     end
 
@@ -76,8 +82,9 @@ end
 end
 
 @inline function mapreduce_neighbor(f, op,
-                                    neighbors::NeighborsOfPoint{SAFE, NaiveSIMDLoop};
-                                    init) where {SAFE}
+                                    neighbors::NeighborsOfPoint{SAFE,
+                                                                NaiveSIMDLoop{BLOCK_SIZE}};
+                                    init) where {SAFE, BLOCK_SIZE}
     (; neighborhood_search, point_coords, neighbor_coords) = neighbors
     (; cell_list) = neighborhood_search
     (; first_bin_index) = cell_list.cells
@@ -107,7 +114,8 @@ end
 
         # Blocks of `BLOCK_SIZE` consecutive points.
         while first_point + BLOCK_SIZE <= range_end
-            result = full_block_neighbors(f, op, result, neighbors, first_point)
+            result = full_block_neighbors(f, op, result, neighbors, first_point,
+                                          Val(BLOCK_SIZE))
             first_point += BLOCK_SIZE
         end
 
@@ -134,7 +142,8 @@ end
 # Compute all `BLOCK_SIZE` points starting at `first_point` at once with SIMD instructions
 # and combine the results of the neighbors with `result`.
 # Blocks that don't contain any neighbors (within the search radius) are skipped.
-@inline function full_block_neighbors(f, op, result, neighbors, first_point)
+@inline function full_block_neighbors(f, op, result, neighbors, first_point,
+                                      ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
 
     NDIMS = ndims(neighborhood_search)
