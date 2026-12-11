@@ -136,20 +136,6 @@ for op in (:+, :-, :*, :/, :min, :max)
     end
 end
 
-# TODO next PR
-# const LANES_FASTMATH = SIMD.Intrinsics.FastMathFlags(SIMD.Intrinsics.FastMath.contract |
-#                                                      SIMD.Intrinsics.FastMath.reassoc |
-#                                                      SIMD.Intrinsics.FastMath.arcp |
-#                                                      SIMD.Intrinsics.FastMath.nsz)
-
-# for (op, intrinsic) in ((:+, :fadd), (:-, :fsub), (:*, :fmul), (:/, :fdiv))
-#     @eval @inline function Base.$op(a::Lanes{N, T},
-#                                     b::Lanes{N, T}) where {N, T <: AbstractFloat}
-#         data = SIMD.Intrinsics.$intrinsic(a.data.data, b.data.data, LANES_FASTMATH)
-#         return Lanes(Vec(data))
-#     end
-# end
-
 # Fast math versions.
 for op in (:add_fast, :sub_fast, :mul_fast, :div_fast)
     @eval @inline function Base.FastMath.$op(a::Lanes{N, T}, b::Lanes{N, T}) where {N, T}
@@ -256,32 +242,6 @@ end
 @inline map_lanes(f, x::Lanes) = f(x)
 @inline map_lanes(f, x::SVector) = SVector(map_lanes(f, Tuple(x)))
 @inline map_lanes(f, x::Tuple) = map(@inline(y -> map_lanes(f, y)), x)
-
-# TODO next PR
-# # Reduce all lanes with `op` by halving the number of lanes in every step.
-# @inline function reduce_lanes(op, x, ::Val{N}) where {N}
-#     y = @inline op(map_lanes(lower_half, x), map_lanes(upper_half, x))
-#     return reduce_lanes(op, y, Val(div(N, 2)))
-# end
-
-# @inline reduce_lanes(op, x, ::Val{1}) = map_lanes(@inline(y -> y.data[1]), x)
-
-# # Apply `f` to all `Lanes` of numbers, `SVector`s and tuples.
-# @inline map_lanes(f, x::Lanes) = f(x)
-# @inline map_lanes(f, x::SVector) = SVector(map_lanes(f, Tuple(x)))
-# @inline map_lanes(f, x::Tuple) = map(@inline(y -> map_lanes(f, y)), x)
-
-# @inline function lower_half(x::Lanes{N}) where {N}
-#     return Lanes(shufflevector(x.data, Val(lower_half(Val(N)))))
-# end
-
-# @inline function upper_half(x::Lanes{N}) where {N}
-#     return Lanes(shufflevector(x.data, Val(upper_half(Val(N)))))
-# end
-
-# # `1:(N ÷ 2)` and `(N ÷ 2 + 1):N` as tuples.
-# lower_half(::Val{N}) where {N} = ntuple(@inline(i -> i - 1), Val(div(N, 2)))
-# upper_half(::Val{N}) where {N} = ntuple(@inline(i -> div(N, 2) + i - 1), Val(div(N, 2)))
 
 # ==========================================================================================
 # Indexing arrays with `LaneIndices`
