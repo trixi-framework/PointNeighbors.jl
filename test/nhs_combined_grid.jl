@@ -403,9 +403,10 @@ end;
         results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
                                                   search_radius)
 
-        # The SIMD-vectorized loop is also used for fewer neighbor points than a SIMD
-        # block. Then, all neighbors are computed by its scalar loop for the remaining points.
-        is_simd = true
+        # The SIMD loads of a block need at least as many neighbor points as the block size
+        # of 8 (of the default `AutoSIMDLoop`). For fewer neighbor points
+        # (in the third point set), the regular loop is used.
+        is_simd = size(neighbor_coords, 2) >= 8
 
         @testset "$layout, $(nameof(foreach_point_)), $(nameof(typeof(backend))), simd = $simd" for layout in
                                                                                                     ("AoS",

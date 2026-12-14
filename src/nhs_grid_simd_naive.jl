@@ -14,8 +14,10 @@
 #   (see `simd_wrapper.jl`). The results of the points that are not neighbors are discarded.
 # - Each SIMD lane keeps its own partial result across all blocks, and the lanes are only
 #   reduced once per point.
-# - The remaining points of each range (fewer than `BLOCK_SIZE`) are computed by the
-#   regular scalar loop.
+# - The remaining points of each range (fewer than `BLOCK_SIZE`) are computed with one
+#   more block that ends at the end of the range. This block is shifted to the left,
+#   so that its points are still contiguous in memory, and its lanes of points that
+#   have already been computed are discarded.
 #
 # TODO references
 
@@ -52,8 +54,9 @@ end
 @inline function foreach_point_inner(f, system_coords, neighbor_coords,
                                      neighborhood_search::GridNHSPair{<:SortedGridNHS},
                                      parallelization_backend::AbstractThreadingBackend,
-                                     points, ::Val{SAFE},
-                                     ::LOOP) where {SAFE, LOOP <: NaiveSIMDLoop}
+                                     points, safe::Val{SAFE},
+                                     ::LOOP) where {SAFE, BLOCK_SIZE,
+                                                    LOOP <: NaiveSIMDLoop{BLOCK_SIZE}}
     (; neighbor_search) = neighborhood_search
 
     if eltype(system_coords) != eltype(neighbor_coords)
@@ -61,11 +64,20 @@ end
                             "`neighbor_coords` must have the same element type"))
     end
 
+    # The SIMD loads load `BLOCK_SIZE` consecutive neighbor points, even for the remaining
+    # points of a range (see `mapreduce_neighbor`).
+    if size(neighbor_coords, 2) < BLOCK_SIZE
+        return foreach_point_inner(f, system_coords, neighbor_coords, neighbor_search,
+                                   parallelization_backend, points, safe, NoSIMDLoop())
+    end
+
     # The points of the cell list are simply `1:n` for sorted points.
     # After this check, we can skip all bounds checks for loading coordinates,
     # assuming the cell list is correct and does not store a different number of points.
+    # The SIMD loads load at least `BLOCK_SIZE` neighbor points.
     checkbounds(neighbor_coords, ndims(neighbor_search),
-                Base.OneTo(n_points_in_cells(neighbor_search.cell_list.cells)))
+                Base.OneTo(max(n_points_in_cells(neighbor_search.cell_list.cells),
+                               BLOCK_SIZE)))
 
     @threaded parallelization_backend for point in points
         point_coords = @inbounds extract_svector(system_coords, Val(ndims(neighbor_search)),
@@ -100,9 +112,6 @@ end
     # The lanes are only reduced once per point.
     result = to_simdreal(Val(BLOCK_SIZE), init)
 
-    # The partial result of the remaining points, which are computed one by one.
-    result_scalar = init
-
     # Loop over rows of three neighboring cells in the first dimension.
     for row in neighboring_rows(cell)
         # The rows have been bounds checked with `check_cell_bounds` above.
@@ -119,13 +128,14 @@ end
             first_point += BLOCK_SIZE
         end
 
-        # The remaining points of the range.
-        for neighbor in first_point:last_point
-            result_scalar = scalar_neighbor(f, op, result_scalar, neighbors, neighbor)
+        # The remaining points of the range (fewer than `BLOCK_SIZE`).
+        if first_point <= last_point
+            result = remaining_block_neighbors(f, op, result, neighbors, first_point,
+                                               last_point, Val(BLOCK_SIZE))
         end
     end
 
-    return @inline op(reduce_simdreal(op, result, Val(BLOCK_SIZE)), result_scalar)
+    return reduce_simdreal(op, result, Val(BLOCK_SIZE))
 end
 
 @inline function neighboring_rows(cell::NTuple{NDIMS}) where {NDIMS}
@@ -142,12 +152,45 @@ end
 # Compute all `BLOCK_SIZE` neighbors starting at `first_point` at once with SIMD instructions.
 # Blocks that don't contain any neighbors (within the search radius) are skipped.
 @inline function full_block_neighbors(f, op, result, neighbors, first_point,
-                                      ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
-    (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
+                                      val_block_size::Val)
+    neighbor, pos_diff, distance2 = block_distances(neighbors, first_point, val_block_size)
+    is_neighbor = distance2 <= search_radius(neighbors.neighborhood_search)^2
 
+    # Skip the block if no point is a neighbor.
+    any(is_neighbor.data) || return result
+
+    return process_block(f, op, result, neighbors, neighbor, pos_diff, distance2,
+                         is_neighbor)
+end
+
+# Compute the remaining points `first_point:last_point` of a range, which are fewer than
+# `BLOCK_SIZE`, with one block of `BLOCK_SIZE` points that ends at `last_point`.
+# This block is shifted to the left, so that vector loads of length `BLOCK_SIZE` are in bounds.
+# The lanes of the points before `first_point` have already been computed and are discarded
+# like the lanes of points that are not neighbors.
+@inline function remaining_block_neighbors(f, op, result, neighbors, first_point,
+                                           last_point,
+                                           val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+    # This is >= 1 because `size(neighbor_coords, 2) < BLOCK_SIZE` is checked above.
+    load_point = last_point - BLOCK_SIZE + 1
+    neighbor, pos_diff, distance2 = block_distances(neighbors, load_point, val_block_size)
+    is_neighbor = (neighbor >= first_point) & (neighbor <= last_point) &
+                  (distance2 <= search_radius(neighbors.neighborhood_search)^2)
+
+    # Skip the block if no point is a neighbor.
+    any(is_neighbor.data) || return result
+
+    return process_block(f, op, result, neighbors, neighbor, pos_diff, distance2,
+                         is_neighbor)
+end
+
+# Return the `BLOCK_SIZE` consecutive neighbor points starting at `first_point`
+# as `SIMDIndex` and their squared distances to the point of `neighbors`.
+@inline function block_distances(neighbors, first_point,
+                                 ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+    (; neighbor_coords, neighborhood_search, point_coords) = neighbors
     NDIMS = ndims(neighborhood_search)
     ELTYPE = eltype(neighborhood_search)
-    search_radius2 = search_radius(neighborhood_search)^2
 
     # Neighbor becomes a `SIMDIndex`, so everything below is computed for all
     # `BLOCK_SIZE` neighbors at once with SIMD instructions.
@@ -160,10 +203,16 @@ end
     # Convert to the type of the search radius after computing the difference.
     pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(point_coords - neighbor_point_coords)
     distance2 = dot(pos_diff, pos_diff)
-    is_neighbor = distance2 <= search_radius2
 
-    # Skip the block if no point is a neighbor.
-    any(is_neighbor.data) || return result
+    return neighbor, pos_diff, distance2
+end
+
+# Call the neighbor function once for all lanes of the block of `neighbor` and combine the
+# results of the lanes with `is_neighbor` with `result`.
+@inline function process_block(f, op, result, neighbors, neighbor, pos_diff, distance2,
+                               is_neighbor)
+    (; neighborhood_search, point) = neighbors
+    search_radius2 = search_radius(neighborhood_search)^2
 
     # Use a valid dummy distance (`search_radius`) for points that are not neighbors.
     # Their results are discarded below.
@@ -176,25 +225,4 @@ end
     # addition per component with AVX-512). Replacing the values of these lanes
     # by `init` before `op` would need an extra select per component.
     return ifelse(is_neighbor, @inline(op(result, value)), result)
-end
-
-# The regular scalar neighbor loop for a single candidate point.
-@inline function scalar_neighbor(f, op, result, neighbors, neighbor)
-    (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
-
-    NDIMS = ndims(neighborhood_search)
-    ELTYPE = eltype(neighborhood_search)
-
-    # All neighbors have been bounds checked in `foreach_point_inner`
-    neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
-                                                      neighbor)
-
-    pos_diff = convert.(ELTYPE, point_coords - neighbor_point_coords)
-    distance2 = dot(pos_diff, pos_diff)
-
-    distance2 <= search_radius(neighborhood_search)^2 || return result
-
-    distance = sqrt(distance2)
-
-    return @inline op(result, f(point, neighbor, pos_diff, distance))
 end
