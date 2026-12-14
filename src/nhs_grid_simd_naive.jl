@@ -110,17 +110,17 @@ end
 
         # The points of the row are contiguous because the points are sorted by cell.
         first_point = Int(@inbounds first_bin_index[first_cell])
-        range_end = Int(@inbounds first_bin_index[first_cell + 3])
+        last_point = Int(@inbounds first_bin_index[first_cell + 3]) - 1
 
         # Blocks of `BLOCK_SIZE` consecutive points.
-        while first_point + BLOCK_SIZE <= range_end
+        while first_point + BLOCK_SIZE - 1 <= last_point
             result = full_block_neighbors(f, op, result, neighbors, first_point,
                                           Val(BLOCK_SIZE))
             first_point += BLOCK_SIZE
         end
 
         # The remaining points of the range.
-        for neighbor in first_point:(range_end - 1)
+        for neighbor in first_point:last_point
             result_scalar = scalar_neighbor(f, op, result_scalar, neighbors, neighbor)
         end
     end
