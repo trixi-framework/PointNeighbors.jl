@@ -123,14 +123,14 @@ end
 
         # Blocks of `BLOCK_SIZE` consecutive points.
         while first_point + BLOCK_SIZE - 1 <= last_point
-            result = full_block_neighbors(f, op, result, neighbors, first_point,
+            result = mapreduce_full_block(f, op, result, neighbors, first_point,
                                           Val(BLOCK_SIZE))
             first_point += BLOCK_SIZE
         end
 
         # The remaining points of the range (fewer than `BLOCK_SIZE`).
         if first_point <= last_point
-            result = remaining_block_neighbors(f, op, result, neighbors, first_point,
+            result = mapreduce_remaining_block(f, op, result, neighbors, first_point,
                                                last_point, Val(BLOCK_SIZE))
         end
     end
@@ -151,7 +151,7 @@ end
 
 # Compute all `BLOCK_SIZE` neighbors starting at `first_point` at once with SIMD instructions.
 # Blocks that don't contain any neighbors (within the search radius) are skipped.
-@inline function full_block_neighbors(f, op, result, neighbors, first_point,
+@inline function mapreduce_full_block(f, op, result, neighbors, first_point,
                                       val_block_size::Val)
     neighbor, pos_diff, distance2 = block_distances(neighbors, first_point, val_block_size)
     is_neighbor = distance2 <= search_radius(neighbors.neighborhood_search)^2
@@ -168,7 +168,7 @@ end
 # This block is shifted to the left, so that vector loads of length `BLOCK_SIZE` are in bounds.
 # The lanes of the points before `first_point` have already been computed and are discarded
 # like the lanes of points that are not neighbors.
-@inline function remaining_block_neighbors(f, op, result, neighbors, first_point,
+@inline function mapreduce_remaining_block(f, op, result, neighbors, first_point,
                                            last_point,
                                            val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
     # This is >= 1 because `size(neighbor_coords, 2) < BLOCK_SIZE` is checked above.
