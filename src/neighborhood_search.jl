@@ -361,6 +361,11 @@ end
                        (see [`grid_nhs_pair`](@ref)) of
                        [`SortingGridNeighborhoodSearch`](@ref)es without periodicity.
                        Otherwise, the regular scalar neighbor loop is used.
+                       When the SIMD-vectorized loop is used, all points in `points`
+                       must be stored in the cell list of the system points, i.e.,
+                       `eachindex_y` of the last [`initialize!`](@ref) or
+                       [`update!`](@ref) of this cell list must contain all points in
+                       `points`. Otherwise, an error is thrown.
                        With SIMD vectorization, the function passed to
                        [`mapreduce_neighbor`](@ref) is then called
                        once for several neighbors, with `PointNeighbors.SIMDReal` instead of

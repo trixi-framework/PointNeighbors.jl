@@ -145,7 +145,7 @@
         combined_grid_nhs = CombinedNHSWrapper(CombinedGridNeighborhoodSearch([grid_nhs]))
 
         # Compare the regular neighbor loop with the SIMD-vectorized one.
-        simd_loops = (NoSIMDLoop(), NaiveSIMDLoop())
+        simd_loops = (NoSIMDLoop(), NaiveSIMDLoop(), BlockListSIMDLoop())
 
         @testset verbose=true "`benchmark_wcsph` with sorting and combined NHS" begin
             @trixi_test_nowarn run_benchmark_sorting_grid(benchmark_wcsph, size, 2)

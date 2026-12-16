@@ -31,22 +31,18 @@ const SortedGridNHS = GridNeighborhoodSearch{<:Any, <:Any,
 # Points that are not assigned to a cell (inactive points) are stored at the end.
 n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) - 1
 
-# Use the naive SIMD loop for sorted points on CPUs and keep the block size
-# of the `AutoSIMDLoop`.
-@inline function select_simd_loop(simd_loop::AutoSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
-                                  ::AbstractThreadingBackend)
-    return NaiveSIMDLoop{block_size(simd_loop)}()
-end
-
+# Use the naive SIMD loop for sorted points on CPUs only when it is selected explicitly.
+# By default, the block-list SIMD loop is used (see `nhs_grid_block_list.jl`).
 @inline function select_simd_loop(simd_loop::NaiveSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
                                   ::AbstractThreadingBackend)
     return simd_loop
 end
 
-function check_simd_loop(::NaiveSIMDLoop, neighborhood_search::GridNeighborhoodSearch)
+function check_simd_loop(simd_loop::Union{NaiveSIMDLoop, BlockListSIMDLoop},
+                         neighborhood_search::GridNeighborhoodSearch)
     if !(neighborhood_search.cell_list isa SortingCellList) ||
        !isnothing(neighborhood_search.periodic_box)
-        throw(ArgumentError("`NaiveSIMDLoop()` requires a " *
+        throw(ArgumentError("`$(nameof(typeof(simd_loop)))()` requires a " *
                             "`SortingGridNeighborhoodSearch` without periodicity"))
     end
 end

@@ -64,7 +64,7 @@ since not sorting makes our implementation a lot faster (although less paralleli
     to avoid the use of double precision values (for example when working with GPUs).
     When using a `periodic_box`, its type must match the type of the `search_radius`.
 """
-struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC, SL} <:
+struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC, SL, SB} <:
        AbstractNeighborhoodSearch
     cell_list       :: CL
     search_radius   :: ELTYPE
@@ -78,6 +78,7 @@ struct GridNeighborhoodSearch{NDIMS, US, CL, ELTYPE, PB, UB, RC, PC, SL} <:
     relative_coords :: RC # Coordinates of the sorted points relative to their cell
     point_cells     :: PC # Cell of each sorted point
     simd_loop       :: SL # See `AbstractSIMDLoop`.
+    simd_buffers    :: SB # Buffers of the block-list SIMD loop, see `BlockListBuffers`.
 end
 
 # The kwarg `simd_loop` is not documented, since it can only be used with certain NHS
@@ -139,7 +140,8 @@ function GridNeighborhoodSearch{NDIMS}(; search_radius = 0.0, n_points = 0,
 
     nhs = GridNeighborhoodSearch(cell_list, search_radius, periodic_box, n_cells,
                                  cell_size, update_buffer, update_strategy,
-                                 relative_coords, point_cells, simd_loop)
+                                 relative_coords, point_cells, simd_loop,
+                                 BlockListBuffers())
     check_simd_loop(simd_loop, nhs)
 
     return nhs
