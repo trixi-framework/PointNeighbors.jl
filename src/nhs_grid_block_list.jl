@@ -49,9 +49,8 @@ end
 # A block of at most `BLOCK_SIZE` consecutive neighbor points. `n_points` is necessary
 # because a partially filled block has `n_points < BLOCK_SIZE` points.
 struct NeighborBlock
-    # TODO why are these Int and not Int32? Wouldn't less memory traffic help here with performance?
-    first_point :: Int
-    n_points    :: Int
+    first_point :: Int32
+    n_points    :: Int32
 end
 
 # Filter for one block.
@@ -169,8 +168,7 @@ end
 
     # The SIMD loads in `mapreduce_neighbor` load `BLOCK_SIZE` consecutive neighbor points.
     # Fall back to a scalar loop for fewer than `BLOCK_SIZE` neighbor points.
-    # TODO what about NDIMS > 3?
-    if ndims(neighbor_search) > 3 || size(neighbor_coords, 2) < BLOCK_SIZE
+    if size(neighbor_coords, 2) < BLOCK_SIZE
         return foreach_point_inner(f, system_coords, neighbor_coords, neighbor_search,
                                    parallelization_backend, points, safe, NoSIMDLoop())
     end
@@ -301,7 +299,7 @@ end
     n_points_computed = 0
 
     for cell in cell_range
-        # TODO why is this converted to Int? What's the problem with Int32?
+        # Convert once per cell, so that the points below are `Int` like in the other loops.
         n_points_cell = Int(@inbounds n_points_in_cell(system_cells, cell))
         n_points_cell > 0 || continue
         first_point_cell = Int(@inbounds first_point_in_cell(system_cells, cell))
@@ -350,15 +348,15 @@ end
 # Collect a list of candidates (potential neighbor blocks) for the points of `cell`
 # in `filter`. Returns the number of candidates.
 # TODO is there not an easier way to get the candidates?
-@inline function collect_candidates!(filter, neighbor_search, cell_index, ::Val{SAFE},
+@inline function collect_candidates!(filter, neighbor_search, linear_cell_index,
+                                     ::Val{SAFE},
                                      ::Val{BLOCK_SIZE}) where {SAFE, BLOCK_SIZE}
     (; cell_list) = neighbor_search
     (; cells, linear_indices) = cell_list
     (; candidate_first_point, candidate_n_points) = filter
 
     # Convert the linear cell index to a Cartesian index.
-    # TODO is there not an easier way? Did we never have to do this reverse linear_indices before?
-    cell = Tuple(CartesianIndices(linear_indices)[cell_index])
+    cell = Tuple(CartesianIndices(linear_indices)[linear_cell_index])
 
     # The candidates are the blocks of `BLOCK_SIZE` consecutive points of the neighboring
     # rows of three neighboring cells in the first dimension.
@@ -398,10 +396,7 @@ end
      n_neighbor_blocks) = filter
 
     NDIMS = ndims(neighborhood_search)
-    # TODO This was `filter_radius2` before. I changed this because I don't see how the
-    #      filter is using different rounding. I think this is not necessary here and
-    #      only will become relevant in the next branch with improved filter.
-    #      Check that this is correct and doesn't regress performance.
+    ELTYPE = eltype(neighborhood_search)
     radius2 = search_radius(neighborhood_search)^2
 
     # Load the coordinates of all points of the block into an `SVector` of `SIMDReal`.
@@ -424,7 +419,11 @@ end
             # All points have been bounds checked in `foreach_point_block_list_inner`.
             neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
                                                               neighbor)
-            pos_diff = block_coords - neighbor_point_coords
+            # Compute the distances exactly like `block_distances` (including the
+            # conversion to the type of the search radius after computing the difference),
+            # so that the filter finds the same neighbors as `mapreduce_neighbor`.
+            # With mixed precision, the rounding would differ otherwise.
+            pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
             distance2 = dot(pos_diff, pos_diff)
 
             # Update `has_neighbor` for a lane if the corresponding point
@@ -437,10 +436,8 @@ end
                                         has_neighbor)
     end
 
-    # TODO can this be done with a SIMD store instead of a scalar loop?
-    for lane in 1:BLOCK_SIZE
-        @inbounds n_neighbor_blocks[lane] = counts[lane]
-    end
+    # `n_neighbor_blocks` has exactly `BLOCK_SIZE` entries.
+    @inbounds vstore(counts, n_neighbor_blocks, 1)
 
     return filter
 end
@@ -483,8 +480,6 @@ end
     return counts + vifelse(has_neighbor.data, one(counts), zero(counts))
 end
 
-# TODO why does this process all neighbor blocks at once, but the naive loop distinguishes
-#      between full and remaining blocks?
 @inline function mapreduce_neighbor(f, op,
                                     neighbors::NeighborBlocksOfPoint{BLOCK_SIZE};
                                     init) where {BLOCK_SIZE}
@@ -503,8 +498,9 @@ end
 
     for i in 1:@inbounds(n_neighbor_blocks[lane])
         neighbor_block = @inbounds neighbor_blocks[i, lane]
-        result = block_neighbors(f, op, result, neighbors, neighbor_block.first_point,
-                                 neighbor_block.n_points, last_first_point)
+        result = mapreduce_block(f, op, result, neighbors,
+                                 Int(neighbor_block.first_point),
+                                 Int(neighbor_block.n_points), last_first_point)
     end
 
     return reduce_simdreal(op, result, Val(BLOCK_SIZE))
@@ -513,8 +509,7 @@ end
 # Compute all points of the block of `n_points` consecutive points starting at
 # `first_point` at once with SIMD instructions.
 # `block_distances` and `process_block` are defined in `nhs_grid_simd_naive.jl`.
-# TODO find a better name for `block_neighbors` since it doesn't return a block or neighbors or so.
-@inline function block_neighbors(f, op, result,
+@inline function mapreduce_block(f, op, result,
                                  neighbors::NeighborBlocksOfPoint{BLOCK_SIZE}, first_point,
                                  n_points, last_first_point) where {BLOCK_SIZE}
     # Shift the lanes to the left if they would go beyond the last point.
