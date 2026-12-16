@@ -14,7 +14,7 @@
 # - For each cell, the points of each row of three neighboring cells in the first dimension,
 #   which are contiguous in memory (see `neighboring_rows`), are split into blocks of
 #   `BLOCK_SIZE` consecutive points (which we call the "candidates").
-#   These are collected once per cell.
+#   The ranges of points of these rows are computed once per cell.
 #   Splitting whole rows instead of each cell gives fewer partially filled candidate blocks.
 # - For each block of the cell, a cheap first pass (the filter) finds out which candidates
 #   contain at least one neighbor of each point of the block. For every point of the block,
@@ -56,14 +56,11 @@ end
 # Filter for one block.
 # These are scratch arrays of one task/thread that are reused for each block of that task.
 struct BlockFilter
-    # First point and number of points of each candidate (block) of the current cell.
-    candidate_first_point :: Vector{Int}
-    candidate_n_points    :: Vector{Int}
     # One column for each point of the current block with the list of its neighbor blocks,
     # which are the candidates that contain at least one neighbor of this point.
-    neighbor_blocks       :: Matrix{NeighborBlock}
+    neighbor_blocks   :: Matrix{NeighborBlock}
     # Number of neighbor blocks of each point of the current block.
-    n_neighbor_blocks     :: Vector{Int}
+    n_neighbor_blocks :: Vector{Int}
 end
 
 function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
@@ -73,9 +70,7 @@ function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
     # BLOCK_SIZE)` candidates.
     max_candidates = 3^ndims * cld(max_points_neighbor_cell, BLOCK_SIZE)
 
-    return BlockFilter(Vector{Int}(undef, max_candidates),
-                       Vector{Int}(undef, max_candidates),
-                       Matrix{NeighborBlock}(undef, max_candidates, BLOCK_SIZE),
+    return BlockFilter(Matrix{NeighborBlock}(undef, max_candidates, BLOCK_SIZE),
                        Vector{Int}(undef, BLOCK_SIZE))
 end
 
@@ -305,9 +300,8 @@ end
         first_point_cell = Int(@inbounds first_point_in_cell(system_cells, cell))
         last_point_cell = first_point_cell + n_points_cell - 1
 
-        # Collect the candidates (potential neighbor blocks) in `filter`.
-        n_candidates = collect_candidates!(filter, neighbor_search, cell, safe,
-                                           val_block_size)
+        # The ranges of points to be split into the candidates (potential neighbor blocks).
+        row_ranges = neighboring_row_ranges(neighbor_search, cell, safe)
 
         # Loop over blocks of `BLOCK_SIZE` consecutive points of the cell.
         for first_point in first_point_cell:BLOCK_SIZE:last_point_cell
@@ -317,7 +311,7 @@ end
             # This allows `mapreduce_neighbor` to remove the branch that checks
             # if a candidate contains a neighbor of the point.
             find_neighbor_blocks!(filter, system_coords, neighbor_coords, neighbor_search,
-                                  first_point, n_points_block, n_candidates,
+                                  first_point, n_points_block, row_ranges,
                                   val_block_size)
 
             # This is a scalar loop: we don't vectorize over the points of this block
@@ -345,44 +339,32 @@ end
     return n_points_computed
 end
 
-# Collect a list of candidates (potential neighbor blocks) for the points of `cell`
-# in `filter`. Returns the number of candidates.
-# TODO is there not an easier way to get the candidates?
-@inline function collect_candidates!(filter, neighbor_search, linear_cell_index,
-                                     ::Val{SAFE},
-                                     ::Val{BLOCK_SIZE}) where {SAFE, BLOCK_SIZE}
+# First and last point of each row of three neighboring cells in the first dimension
+# around the cell with the linear index `linear_cell_index`.
+# The `3^(NDIMS - 1)` ranges are returned as a tuple, so that no array is needed.
+@inline function neighboring_row_ranges(neighbor_search, linear_cell_index,
+                                        ::Val{SAFE}) where {SAFE}
     (; cell_list) = neighbor_search
     (; cells, linear_indices) = cell_list
-    (; candidate_first_point, candidate_n_points) = filter
+
+    NDIMS = ndims(neighbor_search)
 
     # Convert the linear cell index to a Cartesian index.
     cell = Tuple(CartesianIndices(linear_indices)[linear_cell_index])
+    rows = neighboring_rows(cell)
 
-    # The candidates are the blocks of `BLOCK_SIZE` consecutive points of the neighboring
-    # rows of three neighboring cells in the first dimension.
-    n_candidates = 0
-    for row in neighboring_rows(cell)
+    return ntuple(Val(3^(NDIMS - 1))) do i
         # The three cells of the row are consecutive in the cell list,
         # so their points are contiguous because the points are sorted by cell.
-        # `row` is the Cartesian index of the first cell of the row.
-        first_cell = @inbounds cell_index(cell_list, Tuple(row))
+        # `rows[i]` is the Cartesian index of the first cell of the row.
+        first_cell = @inbounds cell_index(cell_list, Tuple(rows[i]))
 
         SAFE && checkbounds(cells, first_cell:(first_cell + 2))
         first_point_row = Int(@inbounds first_point_in_cell(cells, first_cell))
         last_point_row = Int(@inbounds first_point_in_cell(cells, first_cell + 3)) - 1
 
-        # Split the row into blocks of `BLOCK_SIZE` consecutive points
-        # and add them to the list.
-        for first_point in first_point_row:BLOCK_SIZE:last_point_row
-            n_candidates += 1
-            @inbounds candidate_first_point[n_candidates] = first_point
-            @inbounds candidate_n_points[n_candidates] = min(BLOCK_SIZE,
-                                                             last_point_row -
-                                                             first_point + 1)
-        end
+        return (first_point_row, last_point_row)
     end
-
-    return n_candidates
 end
 
 # For all lanes of the block of `n_points_block` points starting at `first_point`,
@@ -390,10 +372,9 @@ end
 # This simple filter checks all points of each candidate.
 @inline function find_neighbor_blocks!(filter, system_coords, neighbor_coords,
                                        neighborhood_search, first_point, n_points_block,
-                                       n_candidates,
+                                       row_ranges,
                                        val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
-    (; candidate_first_point, candidate_n_points, neighbor_blocks,
-     n_neighbor_blocks) = filter
+    (; neighbor_blocks, n_neighbor_blocks) = filter
 
     NDIMS = ndims(neighborhood_search)
     ELTYPE = eltype(neighborhood_search)
@@ -406,34 +387,42 @@ end
 
     # Number of neighbor blocks of each lane.
     counts = zero(Vec{BLOCK_SIZE, Int})
-    for candidate in 1:n_candidates
-        first_point = @inbounds candidate_first_point[candidate]
-        n_points = @inbounds candidate_n_points[candidate]
 
-        # Check each point of the candidate for all lanes at once.
-        # Unlike in `mapreduce_neighbor`, we vectorize over the points of the block
-        # and not over the points of the (neighbor) candidate to avoid a reduction.
-        # Therefore, the lanes are the points of the block and the neighbor is a single point.
-        has_neighbor = SIMDBool(Vec{BLOCK_SIZE, Bool}(false))
-        for neighbor in first_point:(first_point + n_points - 1)
-            # All points have been bounds checked in `foreach_point_block_list_inner`.
-            neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
-                                                              neighbor)
-            # Compute the distances exactly like `block_distances` (including the
-            # conversion to the type of the search radius after computing the difference),
-            # so that the filter finds the same neighbors as `mapreduce_neighbor`.
-            # With mixed precision, the rounding would differ otherwise.
-            pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
-            distance2 = dot(pos_diff, pos_diff)
+    # Loop over the rows to be split into candidates (potential neighbor blocks).
+    for (first_point_row, last_point_row) in row_ranges
+        # Split the row into candidates of `BLOCK_SIZE` consecutive points.
+        for candidate_first_point in first_point_row:BLOCK_SIZE:last_point_row
+            candidate_n_points = min(BLOCK_SIZE,
+                                     last_point_row - candidate_first_point + 1)
+            candidate_last_point = candidate_first_point + candidate_n_points - 1
 
-            # Update `has_neighbor` for a lane if the corresponding point
-            # has a neighbor point in this candidate.
-            has_neighbor |= distance2 <= radius2
+            # Check each point of the candidate for all lanes at once.
+            # Unlike in `mapreduce_neighbor`, we vectorize over the points of the block
+            # and not over the points of the (neighbor) candidate to avoid a reduction.
+            # Therefore, the lanes are the points of the block and the neighbor is a single
+            # point.
+            has_neighbor = SIMDBool(Vec{BLOCK_SIZE, Bool}(false))
+            for neighbor in candidate_first_point:candidate_last_point
+                # All points have been bounds checked in `foreach_point_block_list_inner`.
+                neighbor_point_coords = @inbounds extract_svector(neighbor_coords,
+                                                                  Val(NDIMS), neighbor)
+                # Compute the distances exactly like `block_distances` (including the
+                # conversion to the type of the search radius after computing the
+                # difference), so that the filter finds the same neighbors as
+                # `mapreduce_neighbor`. With mixed precision, the rounding would differ
+                # otherwise.
+                pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
+                distance2 = dot(pos_diff, pos_diff)
+
+                # Update `has_neighbor` for a lane if the corresponding point
+                # has a neighbor point in this candidate.
+                has_neighbor |= distance2 <= radius2
+            end
+
+            neighbor_block = NeighborBlock(candidate_first_point, candidate_n_points)
+            counts = append_neighbor_block!(neighbor_blocks, counts, neighbor_block,
+                                            has_neighbor)
         end
-
-        neighbor_block = NeighborBlock(first_point, n_points)
-        counts = append_neighbor_block!(neighbor_blocks, counts, neighbor_block,
-                                        has_neighbor)
     end
 
     # `n_neighbor_blocks` has exactly `BLOCK_SIZE` entries.
@@ -444,10 +433,6 @@ end
 
 # Coordinates of the block of `n_points_block` points starting at `first_point`
 # as an `SVector` of `SIMDReal`. Lanes after the last point of the block repeat the last point.
-# TODO why do the lanes after the last point repeat the last point?
-#      Why not shift the block to end at the last point like it's done for the remainder loop?
-#      Then this could be a vload, no?
-# TODO I modified this function to use `map` instead of one unreadable `ntuple`. Check performance!
 @inline function block_coords_simd(coords, first_point, n_points_block, ::Val{NDIMS},
                                    ::Val{BLOCK_SIZE}) where {NDIMS, BLOCK_SIZE}
     # `BLOCK_SIZE` points starting at `first_point`, but repeating the last point
@@ -472,7 +457,6 @@ end
     # Write the neighbor block to the lists of all lanes, but only increase `counts`
     # for lanes that have a neighbor point in this candidate.
     # This avoids a branch that is hard to predict.
-    # TODO can this be done with a SIMD store instead of a scalar loop?
     for lane in 1:BLOCK_SIZE
         @inbounds neighbor_blocks[counts[lane] + 1, lane] = neighbor_block
     end
