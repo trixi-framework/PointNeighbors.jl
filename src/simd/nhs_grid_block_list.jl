@@ -316,7 +316,7 @@ end
 
             # This is a scalar loop: we don't vectorize over the points of this block
             # but over the points of the neighbor blocks.
-            # We only loop over blocks of this cell because `find_neighbor_blocks!`
+            # We loop over blocks of this cell because `find_neighbor_blocks!`
             # vectorizes over these blocks.
             for lane in 1:n_points_block
                 point = first_point + lane - 1
