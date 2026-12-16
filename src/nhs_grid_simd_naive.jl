@@ -163,7 +163,7 @@ end
                          is_neighbor)
 end
 
-# Compute the remaining points `first_point:last_point` of a range, which are fewer than
+# Compute the remaining neighbors `first_point:last_point` of a range, which are fewer than
 # `BLOCK_SIZE`, with one block of `BLOCK_SIZE` points that ends at `last_point`.
 # This block is shifted to the left, so that vector loads of length `BLOCK_SIZE` are in bounds.
 # The lanes of the points before `first_point` have already been computed and are discarded
