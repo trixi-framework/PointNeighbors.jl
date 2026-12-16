@@ -139,8 +139,7 @@ end
     return CartesianIndices((range_x, ntuple(range_yz, Val(NDIMS - 1))...))
 end
 
-# Compute all `BLOCK_SIZE` points starting at `first_point` at once with SIMD instructions
-# and combine the results of the neighbors with `result`.
+# Compute all `BLOCK_SIZE` neighbors starting at `first_point` at once with SIMD instructions.
 # Blocks that don't contain any neighbors (within the search radius) are skipped.
 @inline function full_block_neighbors(f, op, result, neighbors, first_point,
                                       ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
