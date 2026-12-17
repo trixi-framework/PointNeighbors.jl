@@ -376,7 +376,6 @@ end
     (; neighbor_blocks, n_neighbor_blocks) = filter
 
     NDIMS = ndims(neighborhood_search)
-    ELTYPE = eltype(neighborhood_search)
     radius2 = search_radius(neighborhood_search)^2
 
     # Load the coordinates of all points of the block into an `SVector` of `SIMDReal`.
@@ -400,30 +399,10 @@ end
                                      last_point_row - candidate_first_point + 1)
             candidate_last_point = candidate_first_point + candidate_n_points - 1
 
-            # Minimum squared distance of each point of the block (`block_coords`)
-            # to the points of the candidate.
-            # Unlike in `mapreduce_neighbor`, we vectorize over the points of the block
-            # and not over the points of the (neighbor) candidate to avoid a reduction.
-            # Therefore, the lanes are the points of the block and the neighbor is a single
-            # point.
-            min_distance2 = SIMDReal{BLOCK_SIZE, ELTYPE}(Inf)
-            for neighbor in candidate_first_point:candidate_last_point
-                # All points have been bounds checked in `foreach_point_block_list_inner`.
-                neighbor_point_coords = @inbounds extract_svector(neighbor_coords,
-                                                                  Val(NDIMS), neighbor)
-
-                # Compute the distances exactly like `block_distances` (including the
-                # conversion to the type of the search radius after computing the
-                # difference), so that the filter finds the same neighbors as
-                # `mapreduce_neighbor`. With mixed precision, the rounding would differ
-                # otherwise.
-                pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
-                distance2 = dot(pos_diff, pos_diff)
-
-                # An `ifelse` instead of `min`, which would handle NaNs with extra
-                # instructions.
-                min_distance2 = ifelse(distance2 < min_distance2, distance2, min_distance2)
-            end
+            min_distance2 = candidate_min_distance2(block_coords, neighbor_coords,
+                                                    neighborhood_search,
+                                                    candidate_first_point,
+                                                    candidate_last_point, val_block_size)
 
             neighbor_block = NeighborBlock(candidate_first_point, candidate_n_points)
 
@@ -437,6 +416,37 @@ end
     @inbounds vstore(counts, n_neighbor_blocks, 1)
 
     return filter
+end
+
+# Minimum squared distance of each point of the block (`block_coords`) to the points
+# of the candidate.
+# Unlike in `mapreduce_neighbor`, we vectorize over the points of the block
+# and not over the points of the (neighbor) candidate to avoid a reduction.
+# Therefore, the lanes are the points of the block and the neighbor is a single point.
+@inline function candidate_min_distance2(block_coords, neighbor_coords, neighborhood_search,
+                                         candidate_first_point, candidate_last_point,
+                                         ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+    NDIMS = ndims(neighborhood_search)
+    ELTYPE = eltype(neighborhood_search)
+
+    min_distance2 = SIMDReal{BLOCK_SIZE, ELTYPE}(Inf)
+    for neighbor in candidate_first_point:candidate_last_point
+        # All points have been bounds checked in `foreach_point_block_list_inner`.
+        neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
+                                                          neighbor)
+
+        # Compute the distances exactly like `block_distances` (including the conversion
+        # to the type of the search radius after computing the difference), so that the
+        # filter finds the same neighbors as `mapreduce_neighbor`. With mixed precision,
+        # the rounding would differ otherwise.
+        pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
+        distance2 = dot(pos_diff, pos_diff)
+
+        # An `ifelse` instead of `min`, which would handle NaNs with extra instructions.
+        min_distance2 = ifelse(distance2 < min_distance2, distance2, min_distance2)
+    end
+
+    return min_distance2
 end
 
 # Coordinates of the block of `n_points_block` points starting at `first_point`
