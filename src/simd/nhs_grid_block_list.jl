@@ -384,10 +384,6 @@ end
     block_coords = block_coords_simd(system_coords, first_point, n_points_block,
                                      Val(NDIMS), val_block_size)
 
-    # Linear index of the first row of the list of each lane.
-    lanes = Vec{BLOCK_SIZE, Int}(ntuple(identity, Val(BLOCK_SIZE)))
-    column_offsets = (lanes - 1) * size(neighbor_blocks, 1) + 1
-
     # Number of neighbor blocks of each lane.
     counts = zero(Vec{BLOCK_SIZE, Int})
 
