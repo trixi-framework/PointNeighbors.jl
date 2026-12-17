@@ -317,7 +317,7 @@ end
             # This is a scalar loop: we don't vectorize over the points of this block
             # but over the points of the neighbor blocks.
             # We loop over blocks of this cell because `find_neighbor_blocks!`
-            # vectorizes over these blocks.
+            # vectorizes over the points of a block.
             for lane in 1:n_points_block
                 point = first_point + lane - 1
 
@@ -367,9 +367,8 @@ end
     end
 end
 
-# For all lanes of the block of `n_points_block` points starting at `first_point`,
-# write the list of the candidates that contain at least one neighbor of the lane.
-# This simple filter checks all points of each candidate.
+# For all points of the block of `n_points_block` points starting at `first_point`,
+# write the list of the candidates that contain at least one neighbor of the point.
 @inline function find_neighbor_blocks!(filter, system_coords, neighbor_coords,
                                        neighborhood_search, first_point, n_points_block,
                                        row_ranges,
@@ -381,9 +380,14 @@ end
     radius2 = search_radius(neighborhood_search)^2
 
     # Load the coordinates of all points of the block into an `SVector` of `SIMDReal`.
-    # That means the following will compute `BLOCK_SIZE` points at once with SIMD instructions.
+    # That means the following will compute `BLOCK_SIZE` points at once
+    # with SIMD instructions.
     block_coords = block_coords_simd(system_coords, first_point, n_points_block,
                                      Val(NDIMS), val_block_size)
+
+    # Linear index of the first row of the list of each lane.
+    lanes = Vec{BLOCK_SIZE, Int}(ntuple(identity, Val(BLOCK_SIZE)))
+    column_offsets = (lanes - 1) * size(neighbor_blocks, 1) + 1
 
     # Number of neighbor blocks of each lane.
     counts = zero(Vec{BLOCK_SIZE, Int})
@@ -396,16 +400,18 @@ end
                                      last_point_row - candidate_first_point + 1)
             candidate_last_point = candidate_first_point + candidate_n_points - 1
 
-            # Check each point of the candidate for all lanes at once.
+            # Minimum squared distance of each point of the block (`block_coords`)
+            # to the points of the candidate.
             # Unlike in `mapreduce_neighbor`, we vectorize over the points of the block
             # and not over the points of the (neighbor) candidate to avoid a reduction.
             # Therefore, the lanes are the points of the block and the neighbor is a single
             # point.
-            has_neighbor = SIMDBool(Vec{BLOCK_SIZE, Bool}(false))
+            min_distance2 = SIMDReal{BLOCK_SIZE, ELTYPE}(Inf)
             for neighbor in candidate_first_point:candidate_last_point
                 # All points have been bounds checked in `foreach_point_block_list_inner`.
                 neighbor_point_coords = @inbounds extract_svector(neighbor_coords,
                                                                   Val(NDIMS), neighbor)
+
                 # Compute the distances exactly like `block_distances` (including the
                 # conversion to the type of the search radius after computing the
                 # difference), so that the filter finds the same neighbors as
@@ -414,14 +420,16 @@ end
                 pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(block_coords - neighbor_point_coords)
                 distance2 = dot(pos_diff, pos_diff)
 
-                # Update `has_neighbor` for a lane if the corresponding point
-                # has a neighbor point in this candidate.
-                has_neighbor |= distance2 <= radius2
+                # An `ifelse` instead of `min`, which would handle NaNs with extra
+                # instructions.
+                min_distance2 = ifelse(distance2 < min_distance2, distance2, min_distance2)
             end
 
             neighbor_block = NeighborBlock(candidate_first_point, candidate_n_points)
+
+            # Compare the minimum squared distance only once per candidate.
             counts = append_neighbor_block!(neighbor_blocks, counts, neighbor_block,
-                                            has_neighbor)
+                                            min_distance2 <= radius2)
         end
     end
 
@@ -449,8 +457,9 @@ end
     return SVector(ntuple(coords_component, Val(NDIMS)))
 end
 
-# Append `neighbor_block` to the lists of the lanes that have a neighbor point inside
-# this candidate, where `counts` stores the numbers of neighbor blocks of each lane so far.
+# Append `neighbor_block` to the lists of the lanes of a block that have a neighbor point
+# inside this candidate, where `counts` stores the numbers of neighbor blocks of each lane
+# so far.
 # Returns the new `counts`.
 @inline function append_neighbor_block!(neighbor_blocks, counts::Vec{BLOCK_SIZE},
                                         neighbor_block, has_neighbor) where {BLOCK_SIZE}
