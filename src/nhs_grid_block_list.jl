@@ -46,21 +46,43 @@ function max_points_in_cells(cells)
                    init = 0)
 end
 
-# A block of at most `BLOCK_SIZE` consecutive neighbor points. `n_points` is necessary
-# because a partially filled block has `n_points < BLOCK_SIZE` points.
-struct NeighborBlock
-    first_point :: Int32
-    n_points    :: Int32
+# A neighbor block of at most `BLOCK_SIZE` consecutive neighbor points is described by
+# its first point and its number of points. The latter is necessary because a partially
+# filled block has `n_points < BLOCK_SIZE` points.
+# Both values are packed into a single `Int` as
+# `first_point << n_bits(BLOCK_SIZE) | n_points`, so that the filter can  write it
+# to the lists of all lanes of a block with a single scatter instruction.
+@inline function pack_neighbor_block(first_point, n_points,
+                                     ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+    bits = n_bits(BLOCK_SIZE)
+
+    # Shift `first_point` up by `bits` bits and store `n_points` in the freed lower bits.
+    return (first_point << bits) | n_points
 end
+
+# Returns `first_point, n_points` of a packed neighbor block.
+@inline function unpack_neighbor_block(packed, ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+    bits = n_bits(BLOCK_SIZE)
+
+    # Shifting down by `bits` drops `n_points` and leaves `first_point`.
+    # `(1 << bits) - 1` has the lower `bits` bits set, so `&` keeps only `n_points`.
+    return packed >> bits, packed & ((1 << bits) - 1)
+end
+
+# Number of bits that are needed to store the numbers `0:n`.
+@inline n_bits(n) = 8 * sizeof(n) - leading_zeros(n)
 
 # Filter for one block.
 # These are scratch arrays of one task/thread that are reused for each block of that task.
 struct BlockFilter
-    # One column for each point of the current block with the list of its neighbor blocks,
-    # which are the candidates that contain at least one neighbor of this point.
-    neighbor_blocks::Matrix{NeighborBlock}
+    # One column for each point of the current block with the list of its packed neighbor
+    # blocks (see `pack_neighbor_block`), which are the candidates that contain at least
+    # one neighbor of this point.
+    neighbor_blocks     :: Matrix{Int}
+    # The same memory as a vector for the scatter instructions.
+    neighbor_blocks_vec :: Vector{Int}
     # Number of neighbor blocks of each point of the current block.
-    n_neighbor_blocks::Vector{Int}
+    n_neighbor_blocks   :: Vector{Int}
 end
 
 function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
@@ -69,8 +91,9 @@ function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
     # `cld(3 * max_points_neighbor_cell, BLOCK_SIZE) <= 3 * cld(max_points_neighbor_cell,
     # BLOCK_SIZE)` candidates.
     max_candidates = 3^ndims * cld(max_points_neighbor_cell, BLOCK_SIZE)
+    neighbor_blocks = Matrix{Int}(undef, max_candidates, BLOCK_SIZE)
 
-    return BlockFilter(Matrix{NeighborBlock}(undef, max_candidates, BLOCK_SIZE),
+    return BlockFilter(neighbor_blocks, vec(neighbor_blocks),
                        Vector{Int}(undef, BLOCK_SIZE))
 end
 
@@ -373,7 +396,7 @@ end
                                        neighborhood_search, first_point, n_points_block,
                                        row_ranges,
                                        val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
-    (; neighbor_blocks, n_neighbor_blocks) = filter
+    (; neighbor_blocks, neighbor_blocks_vec, n_neighbor_blocks) = filter
 
     NDIMS = ndims(neighborhood_search)
     radius2 = search_radius(neighborhood_search)^2
@@ -383,6 +406,10 @@ end
     # with SIMD instructions.
     block_coords = block_coords_simd(system_coords, first_point, n_points_block,
                                      Val(NDIMS), val_block_size)
+
+    # Linear index of the first row of the list of each lane.
+    lanes = Vec{BLOCK_SIZE, Int}(ntuple(identity, Val(BLOCK_SIZE)))
+    column_offsets = (lanes - 1) * size(neighbor_blocks, 1) + 1
 
     # Number of neighbor blocks of each lane.
     counts = zero(Vec{BLOCK_SIZE, Int})
@@ -400,11 +427,12 @@ end
                                                     candidate_first_point,
                                                     candidate_last_point, val_block_size)
 
-            neighbor_block = NeighborBlock(candidate_first_point, candidate_n_points)
+            packed_block = pack_neighbor_block(candidate_first_point, candidate_n_points,
+                                               val_block_size)
 
             # Compare the minimum squared distance only once per candidate.
-            counts = append_neighbor_block!(neighbor_blocks, counts, neighbor_block,
-                                            min_distance2 <= radius2)
+            counts = append_neighbor_block!(neighbor_blocks_vec, column_offsets, counts,
+                                            packed_block, min_distance2 <= radius2)
         end
     end
 
@@ -464,18 +492,19 @@ end
     return SVector(ntuple(coords_component, Val(NDIMS)))
 end
 
-# Append `neighbor_block` to the lists of the lanes of a block that have a neighbor point
+# Append `packed_block` to the lists of the lanes of a block that have a neighbor point
 # inside this candidate, where `counts` stores the numbers of neighbor blocks of each lane
-# so far.
+# so far and `column_offsets` are the linear indices of the first rows of their lists.
 # Returns the new `counts`.
-@inline function append_neighbor_block!(neighbor_blocks, counts::Vec{BLOCK_SIZE},
-                                        neighbor_block, has_neighbor) where {BLOCK_SIZE}
-    # Write the neighbor block to the lists of all lanes, but only increase `counts`
-    # for lanes that have a neighbor point in this candidate.
+@inline function append_neighbor_block!(neighbor_blocks_vec, column_offsets,
+                                        counts::Vec{BLOCK_SIZE}, packed_block,
+                                        has_neighbor) where {BLOCK_SIZE}
+    # Write the neighbor block to the lists of all lanes with a single scatter instruction,
+    # but only increase `counts` for lanes that have a neighbor point in this candidate.
     # This avoids a branch that is hard to predict.
-    for lane in 1:BLOCK_SIZE
-        @inbounds neighbor_blocks[counts[lane] + 1, lane] = neighbor_block
-    end
+    # The lists have been allocated for the maximum number of candidates.
+    @inbounds vscatter(Vec{BLOCK_SIZE, Int}(packed_block), neighbor_blocks_vec,
+                       column_offsets + counts)
 
     return counts + vifelse(has_neighbor.data, one(counts), zero(counts))
 end
@@ -497,10 +526,10 @@ end
     result = to_simdreal(Val(BLOCK_SIZE), init)
 
     for i in 1:@inbounds(n_neighbor_blocks[lane])
-        neighbor_block = @inbounds neighbor_blocks[i, lane]
-        result = mapreduce_block(f, op, result, neighbors,
-                                 Int(neighbor_block.first_point),
-                                 Int(neighbor_block.n_points), last_first_point)
+        packed_block = @inbounds neighbor_blocks[i, lane]
+        first_point, n_points = unpack_neighbor_block(packed_block, Val(BLOCK_SIZE))
+        result = mapreduce_block(f, op, result, neighbors, first_point, n_points,
+                                 last_first_point)
     end
 
     return reduce_simdreal(op, result, Val(BLOCK_SIZE))

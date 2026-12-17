@@ -10,7 +10,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index
 using LinearAlgebra: dot
 using Polyester: Polyester
 @reexport using StaticArrays: SVector
-using SIMD: SIMD, Vec, vload, vstore, vifelse, vgather, shufflevector
+using SIMD: SIMD, Vec, vload, vstore, vifelse, vgather, vscatter, shufflevector
 
 include("util.jl")
 include("simd_loops.jl")
