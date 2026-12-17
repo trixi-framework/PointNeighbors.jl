@@ -6,6 +6,7 @@
     include("nhs_grid.jl")
     include("simd_wrapper.jl")
     include("nhs_combined_grid.jl")
+    include("nhs_grid_block_list.jl")
     include("nhs_precomputed.jl")
     include("nhs_tree.jl")
     include("neighborhood_search.jl")

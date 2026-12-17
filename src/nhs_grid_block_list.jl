@@ -50,7 +50,7 @@ end
 # its first point and its number of points. The latter is necessary because a partially
 # filled block has `n_points < BLOCK_SIZE` points.
 # Both values are packed into a single `Int` as
-# `first_point << n_bits(BLOCK_SIZE) | n_points`, so that the filter can  write it
+# `first_point << n_bits(BLOCK_SIZE) | n_points`, so that the filter can write it
 # to the lists of all lanes of a block with a single scatter instruction.
 @inline function pack_neighbor_block(first_point, n_points,
                                      ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
