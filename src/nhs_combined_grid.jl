@@ -94,7 +94,7 @@ The `point_coords` array passed to the neighbor loops must be identical to the
 coordinates of the point set `point_set` that were used in `initialize!` or `update!`.
 """
 @inline function grid_nhs_pair(nhs::CombinedGridNeighborhoodSearch, point_set,
-                                neighbor_set)
+                               neighbor_set)
     (; searches) = nhs
 
     return GridNHSPair(searches[point_set], searches[neighbor_set])
