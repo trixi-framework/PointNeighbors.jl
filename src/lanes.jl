@@ -91,9 +91,9 @@ Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(lane_indice
 
 @inline SIMDReal{N, T}(x::Real) where {N, T} = SIMDReal(Vec{N, T}(convert(T, x)))
 @inline SIMDReal{N, T}(x::SIMDReal{N}) where {N, T} = SIMDReal(convert(Vec{N, T}, x.data))
-@inline SIMDReal{N, T}(x::SIMDIndex{N}) where {N,
-                                               T} = SIMDReal(convert(Vec{N, T},
-                                                                     lane_indices(x)))
+@inline function SIMDReal{N, T}(x::SIMDIndex{N}) where {N, T}
+    return SIMDReal(convert(Vec{N, T}, lane_indices(x)))
+end
 
 # Arithmetic mixing `SIMDReal` with `Real`.
 @inline function Base.promote_rule(::Type{SIMDReal{N, T}},
@@ -212,15 +212,17 @@ end
 
 for op in (:&, :|, :xor)
     @eval begin
-        @inline Base.$op(a::SIMDBool{N},
-                         b::SIMDBool{N}) where {N} = SIMDBool($op(a.data,
-                                                                  b.data))
-        @inline Base.$op(a::Bool,
-                         b::SIMDBool{N}) where {N} = $op(SIMDBool(Vec{N, Bool}(a)),
-                                                         b)
-        @inline Base.$op(a::SIMDBool{N},
-                         b::Bool) where {N} = $op(a,
-                                                  SIMDBool(Vec{N, Bool}(b)))
+        @inline function Base.$op(a::SIMDBool{N}, b::SIMDBool{N}) where {N}
+            return SIMDBool($op(a.data, b.data))
+        end
+
+        @inline function Base.$op(a::Bool, b::SIMDBool{N}) where {N}
+            return $op(SIMDBool(Vec{N, Bool}(a)), b)
+        end
+
+        @inline function Base.$op(a::SIMDBool{N}, b::Bool) where {N}
+            return $op(a, SIMDBool(Vec{N, Bool}(b)))
+        end
     end
 end
 
