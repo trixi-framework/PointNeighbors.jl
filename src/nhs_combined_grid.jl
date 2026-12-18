@@ -119,6 +119,7 @@ end
 
 @inline Base.ndims(nhs::GridNHSPair) = ndims(nhs.neighbor_search)
 @inline search_radius(nhs::GridNHSPair) = search_radius(nhs.neighbor_search)
+@inline simd_loop(nhs::GridNHSPair) = simd_loop(nhs.neighbor_search)
 
 # Since the `system_search` can be used to traverse the system points cell by cell,
 # we have to update it if the system points move.
