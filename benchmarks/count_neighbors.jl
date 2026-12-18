@@ -15,7 +15,7 @@ For a computationally heavier benchmark, see [`benchmark_n_body`](@ref).
 """
 function benchmark_count_neighbors(neighborhood_search, coordinates;
                                    parallelization_backend = default_backend(coordinates))
-    n_neighbors = zeros(Int, size(coordinates, 2))
+    n_neighbors = similar(coordinates, Int, size(coordinates, 2))
 
     function count_neighbors!(n_neighbors, coordinates, neighborhood_search,
                               parallelization_backend)
