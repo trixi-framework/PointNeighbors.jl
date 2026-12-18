@@ -52,8 +52,7 @@
                                                   search_radius)
 
         @testset "$(nameof(foreach_point_))" for foreach_point_ in (foreach_point,
-                                                                    foreach_point_unsafe)
-
+                                                  foreach_point_unsafe)
             results = neighbor_sums(foreach_point_, system_coords, neighbor_coords, pair)
 
             @test results == results_expected
