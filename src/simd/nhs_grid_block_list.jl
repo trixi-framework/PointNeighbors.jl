@@ -78,11 +78,11 @@ struct BlockFilter
     # One column for each point of the current block with the list of its packed neighbor
     # blocks (see `pack_neighbor_block`), which are the candidates that contain at least
     # one neighbor of this point.
-    neighbor_blocks     :: Matrix{Int}
+    neighbor_blocks::Matrix{Int}
     # The same memory as a vector for the scatter instructions.
-    neighbor_blocks_vec :: Vector{Int}
+    neighbor_blocks_vec::Vector{Int}
     # Number of neighbor blocks of each point of the current block.
-    n_neighbor_blocks   :: Vector{Int}
+    n_neighbor_blocks::Vector{Int}
 end
 
 function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
