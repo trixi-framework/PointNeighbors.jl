@@ -10,7 +10,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index
 using LinearAlgebra: dot
 using Polyester: Polyester
 @reexport using StaticArrays: SVector
-using SIMD: SIMD, Vec, vload, vifelse, vgather, shufflevector
+using SIMD: SIMD, Vec, vload, vstore, vifelse, vgather, shufflevector
 
 include("util.jl")
 include("simd_loops.jl")
@@ -22,6 +22,7 @@ include("nhs_grid.jl")
 include("nhs_combined_grid.jl")
 include("simd_wrapper.jl")
 include("nhs_grid_simd_naive.jl")
+include("nhs_grid_block_list.jl")
 include("nhs_precomputed.jl")
 include("nhs_tree.jl")
 include("gpu.jl")
@@ -42,6 +43,6 @@ export initialize!, update!, initialize_grid!, update_grid!
 export SerialBackend, PolyesterBackend, ThreadsDynamicBackend, ThreadsStaticBackend,
        default_backend
 export PeriodicBox, copy_neighborhood_search
-export AbstractSIMDLoop, AutoSIMDLoop, NoSIMDLoop, NaiveSIMDLoop
+export AbstractSIMDLoop, AutoSIMDLoop, NoSIMDLoop, NaiveSIMDLoop, BlockListSIMDLoop
 
 end # module PointNeighbors

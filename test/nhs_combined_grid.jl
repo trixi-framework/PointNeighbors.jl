@@ -431,43 +431,56 @@ end;
         end
     end
 
-    # Block size 4 is cut differently into blocks and remaining scalar points.
-    simd_loops = (AutoSIMDLoop(), AutoSIMDLoop(block_size = 4), NaiveSIMDLoop(),
-                  NaiveSIMDLoop(block_size = 4), NoSIMDLoop())
-    @testset "SIMD Loop $(typeof(simd_loop))" for simd_loop in simd_loops
+    # The loops that are used with `simd = Val(true)` for each `simd_loop`.
+    # `AutoSIMDLoop` selects the block-list SIMD loop with the same block size.
+    # Block size 4 is cut differently into blocks and remaining points.
+    loops = (AutoSIMDLoop() => BlockListSIMDLoop(),
+             AutoSIMDLoop(block_size = 4) => BlockListSIMDLoop(block_size = 4),
+             NaiveSIMDLoop() => NaiveSIMDLoop(),
+             NaiveSIMDLoop(block_size = 4) => NaiveSIMDLoop(block_size = 4),
+             BlockListSIMDLoop() => BlockListSIMDLoop(),
+             BlockListSIMDLoop(block_size = 4) => BlockListSIMDLoop(block_size = 4),
+             NoSIMDLoop() => NoSIMDLoop())
+
+    # Whether the loop computes the neighbors in a point set with `n` points
+    # with SIMD instructions.
+    uses_simd(::NoSIMDLoop, n) = false
+    function uses_simd(loop::Union{NaiveSIMDLoop, BlockListSIMDLoop}, n)
+        return n >= PointNeighbors.block_size(loop)
+    end
+
+    @testset "SIMD Loop $(typeof(simd_loop))" for (simd_loop, loop) in loops
         nhs_ = sorting_nhs(coords, search_radius; simd_loop)
-        system_coords, _ = sorted_coords(nhs_, coords, 1)
-        neighbor_coords, _ = sorted_coords(nhs_, coords, 2)
-        pair = grid_nhs_pair(nhs_, 1, 2)
-        @test PointNeighbors.simd_loop(pair) === simd_loop
 
-        # The loop that is used with `simd = Val(true)`.
-        # `AutoSIMDLoop` selects the naive SIMD loop with the same block size.
-        if simd_loop isa AutoSIMDLoop
-            expected_loop = NaiveSIMDLoop(block_size = PointNeighbors.block_size(simd_loop))
-        else
-            expected_loop = simd_loop
-        end
-        @test PointNeighbors.select_simd_loop(Val(true), pair,
-                                              PolyesterBackend()) === expected_loop
-        @test PointNeighbors.select_simd_loop(Val(false), pair,
-                                              PolyesterBackend()) === NoSIMDLoop()
+        # The third point set has fewer points than a SIMD block of 8 points.
+        @testset "Point Set Pair ($i, $j)" for (i, j) in ((1, 2), (3, 3))
+            system_coords, _ = sorted_coords(nhs_, coords, i)
+            neighbor_coords, _ = sorted_coords(nhs_, coords, j)
+            pair = grid_nhs_pair(nhs_, i, j)
+            @test PointNeighbors.simd_loop(pair) === simd_loop
 
-        results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
-                                                  search_radius)
-        @testset "simd = $simd" for simd in (Val(false), Val(true))
-            results,
-            is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
-                                       pair, PolyesterBackend(), simd)
-            is_simd = simd isa Val{true} && !(simd_loop isa NoSIMDLoop)
-            @test all(is_blocked) == is_simd
-            @test any(is_blocked) == is_simd
-            test_results(results, results_expected)
+            @test PointNeighbors.select_simd_loop(Val(true), pair,
+                                                  PolyesterBackend()) === loop
+            @test PointNeighbors.select_simd_loop(Val(false), pair,
+                                                  PolyesterBackend()) === NoSIMDLoop()
+
+            results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
+                                                      search_radius)
+            @testset "simd = $simd" for simd in (Val(false), Val(true))
+                results,
+                is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                                           pair, PolyesterBackend(), simd)
+                is_simd = simd isa Val{true} && uses_simd(loop, size(neighbor_coords, 2))
+                @test all(is_blocked) == is_simd
+                @test any(is_blocked) == is_simd
+                test_results(results, results_expected)
+            end
         end
     end
 
     @testset "SIMD Loop Block Size" begin
-        @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop)
+        @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop,
+                                  BlockListSIMDLoop)
             @test SIMDLoop() === SIMDLoop{8}()
             @test SIMDLoop(block_size = 16) === SIMDLoop{16}()
             @test PointNeighbors.block_size(SIMDLoop(block_size = 4)) == 4
@@ -480,21 +493,24 @@ end;
     end
 
     @testset "Unsupported SIMD Loops" begin
-        message = "`NaiveSIMDLoop()` requires a `SortingGridNeighborhoodSearch`"
-        @test_throws message GridNeighborhoodSearch{3}(simd_loop = NaiveSIMDLoop())
+        @testset "$(nameof(typeof(simd_loop)))" for simd_loop in (NaiveSIMDLoop(),
+                                                     BlockListSIMDLoop())
+            message = "`$(nameof(typeof(simd_loop)))()` requires a " *
+                      "`SortingGridNeighborhoodSearch`"
+            @test_throws message GridNeighborhoodSearch{3}(; simd_loop)
 
-        # Without sorting.
-        cell_list = FullGridCellList(; min_corner = (0.0, 0.0, 0.0),
-                                     max_corner = (1.0, 1.0, 1.0))
-        kwargs = (; cell_list, simd_loop = NaiveSIMDLoop())
-        @test_throws message GridNeighborhoodSearch{3}(; kwargs...)
+            # Without sorting.
+            cell_list = FullGridCellList(; min_corner = (0.0, 0.0, 0.0),
+                                         max_corner = (1.0, 1.0, 1.0))
+            @test_throws message GridNeighborhoodSearch{3}(; cell_list, simd_loop)
 
-        # With periodicity.
-        periodic_box = PeriodicBox(min_corner = [0.0, 0.0, 0.0],
-                                   max_corner = [1.0, 1.0, 1.0])
-        kwargs = (; min_corner = (0.0, 0.0, 0.0), max_corner = (1.0, 1.0, 1.0),
-                  search_radius = 0.1, periodic_box, simd_loop = NaiveSIMDLoop())
-        @test_throws message SortingGridNeighborhoodSearch{3}(; kwargs...)
+            # With periodicity.
+            periodic_box = PeriodicBox(min_corner = [0.0, 0.0, 0.0],
+                                       max_corner = [1.0, 1.0, 1.0])
+            kwargs = (; min_corner = (0.0, 0.0, 0.0), max_corner = (1.0, 1.0, 1.0),
+                      search_radius = 0.1, periodic_box, simd_loop)
+            @test_throws message SortingGridNeighborhoodSearch{3}(; kwargs...)
+        end
 
         # The options without a SIMD loop work with all grid neighborhood searches.
         for simd_loop in (AutoSIMDLoop(), NoSIMDLoop())
@@ -572,6 +588,20 @@ end;
                           PolyesterBackend(), Val(true))
         test_results(results, results_expected)
         initialize!(nhs, 2, coords2)
+    end
+
+    @testset "Points Not in the Cell List" begin
+        # With `simd = Val(true)`, all `points` must be in the cell list of the system
+        # point set.
+        initialize!(nhs, 1, coords1, eachindex = 1:2:size(coords1, 2))
+        system_coords, _ = sorted_coords(nhs, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs, coords, 2)
+        pair = grid_nhs_pair(nhs, 1, 2)
+
+        message = "all `points` must be in the cell list"
+        @test_throws message neighbor_sums(foreach_point, system_coords, neighbor_coords,
+                                           pair, PolyesterBackend(), Val(true))
+        initialize!(nhs, 1, coords1)
     end
 
     @testset "Different Element Types" begin
