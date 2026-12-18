@@ -6,7 +6,8 @@ using Random
 # the lattice is rotated.
 # The element type of the coordinates is the type of `search_radius`.
 function point_cloud(n_points_per_dimension, search_radius;
-                     seed = 1, perturbation_factor_position = 1.0, rotation_angle = 0)
+                     seed = 1, perturbation_factor_position = 1.0, rotation_angle = 0,
+                     shuffle = false)
     # Fixed seed to ensure reproducibility
     rng = Random.Xoshiro(seed)
 
@@ -36,6 +37,11 @@ function point_cloud(n_points_per_dimension, search_radius;
                         randn(rng, typeof(point_coords))
 
         coordinates[:, i] .= point_coords
+    end
+
+    # Randomly permute the points to test code that does not rely on sorted points.
+    if shuffle
+        coordinates = coordinates[:, Random.randperm(rng, size(coordinates, 2))]
     end
 
     return coordinates
