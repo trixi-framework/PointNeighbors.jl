@@ -615,7 +615,8 @@
                         @allocated foreach_point_(coords, coords, nhs,
                                                   parallelization_backend = SerialBackend()) do point,
                                                                                                 neighbors
-                            sum = mapreduce_neighbor((point, neighbor, pos_diff, distance) -> neighbor,
+                            sum = mapreduce_neighbor((point, neighbor, pos_diff,
+                                                      distance) -> neighbor,
                                                      +, neighbors; init = 0)
                             neighbor_sums[point] = sum
                         end
