@@ -390,8 +390,10 @@ end;
     coords = [coords1, coords2, coords3]
     nhs = sorting_nhs(coords, search_radius)
 
-    @testset verbose=true "Point Set Pair ($system_index, $neighbor_index)" for system_index in 1:3,
-                                                                                neighbor_index in 1:3
+    @testset verbose=true "Point Set Pair ($system_index, $neighbor_index)" for system_index in
+                                                                                1:3,
+                                                                                neighbor_index in
+                                                                                1:3
 
         system_coords, system_perm = sorted_coords(nhs, coords, system_index)
         neighbor_coords, neighbor_perm = sorted_coords(nhs, coords, neighbor_index)
@@ -406,18 +408,18 @@ end;
         is_simd = true
 
         @testset "$layout, $(nameof(foreach_point_)), $(nameof(typeof(backend))), simd = $simd" for layout in
-                                                                                                     ("AoS",
-                                                                                                      "SoA"),
-                                                                                                     foreach_point_ in
-                                                                                                     (foreach_point,
-                                                                                                      foreach_point_unsafe),
-                                                                                                     backend in
-                                                                                                     (SerialBackend(),
-                                                                                                      PolyesterBackend(),
-                                                                                                      ThreadsDynamicBackend()),
-                                                                                                     simd in
-                                                                                                     (Val(false),
-                                                                                                      Val(true))
+                                                                                                    ("AoS",
+                                                                                                     "SoA"),
+                                                                                                    foreach_point_ in
+                                                                                                    (foreach_point,
+                                                                                                     foreach_point_unsafe),
+                                                                                                    backend in
+                                                                                                    (SerialBackend(),
+                                                                                                     PolyesterBackend(),
+                                                                                                     ThreadsDynamicBackend()),
+                                                                                                    simd in
+                                                                                                    (Val(false),
+                                                                                                     Val(true))
 
             layout_ = layout == "AoS" ? identity : soa
             results,
@@ -578,13 +580,15 @@ end;
         @test_throws "must have the same element type" neighbor_sums(foreach_point,
                                                                      system_coords,
                                                                      Float32.(neighbor_coords),
-                                                                     grid_nhs_pair(nhs, 1, 2),
+                                                                     grid_nhs_pair(nhs, 1,
+                                                                                   2),
                                                                      SerialBackend(),
                                                                      Val(true))
     end
 
-    @testset "Unsorted Points ($(nameof(backend)))" for backend in (DynamicVectorOfVectors{Int32},
-                                                                   CompactVectorOfVectors{Int32})
+    @testset "Unsorted Points ($(nameof(backend)))" for backend in
+                                                        (DynamicVectorOfVectors{Int32},
+                                                         CompactVectorOfVectors{Int32})
         # Without sorting, the regular loop is used
         cell_list = FullGridCellList(; min_corner = minimum(reduce(hcat, coords), dims = 2),
                                      max_corner = maximum(reduce(hcat, coords), dims = 2),
@@ -636,25 +640,25 @@ end;
     end
 
     @testset verbose=true "Single Point Set, $(length(cloud_size))D, $ELTYPE, search radius $search_radius_" for (cloud_size,
-                                                                                                                   search_radius_,
-                                                                                                                   ELTYPE) in
-                                                                                                                  [((30,
-                                                                                                                     31),
-                                                                                                                    2.5,
-                                                                                                                    Float64),
-                                                                                                                   ((10,
-                                                                                                                     11,
-                                                                                                                     12),
-                                                                                                                    2.5,
-                                                                                                                    Float32),
-                                                                                                                   # Up to 125 points per cell, which requires
-                                                                                                                   # multiple groups of blocks in the filter
-                                                                                                                   ((20,
-                                                                                                                     21,
-                                                                                                                     22),
-                                                                                                                    4.5,
-                                                                                                                    Float64)]
-
+                                                                                                                  search_radius_,
+                                                                                                                  ELTYPE) in
+                                                                                                                 [
+        ((30,
+          31),
+         2.5,
+         Float64),
+        ((10,
+          11,
+          12),
+         2.5,
+         Float32),
+        # Up to 125 points per cell, which requires
+        # multiple groups of blocks in the filter
+        ((20,
+          21,
+          22),
+         4.5,
+         Float64)]
         coords_ = [convert.(ELTYPE,
                             point_cloud(cloud_size, search_radius_, shuffle = true))]
         nhs_ = sorting_nhs(coords_, search_radius_)
