@@ -338,7 +338,7 @@ end
                                      neighborhood_search, parallelization_backend,
                                      points, ::Val{SAFE}) where {SAFE}
     @threaded parallelization_backend for point in points
-        # `points` has been bounds checked in `foreach_point`
+        # `points` has been bounds checked in `foreach_point`.
         point_coords = @inbounds extract_svector(system_coords,
                                                  Val(ndims(neighborhood_search)), point)
         neighbors = NeighborsOfPoint{SAFE}(neighbor_coords, neighborhood_search,
