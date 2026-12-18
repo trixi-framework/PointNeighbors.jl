@@ -446,7 +446,8 @@ end
 end
 
 # Coordinates of the block of `n_points_block` points starting at `first_point`
-# as an `SVector` of `SIMDReal`. Lanes after the last point of the block repeat the last point.
+# as an `SVector` of `SIMDReal`.
+# Lanes after the last point of the block repeat the last point.
 @inline function block_coords_simd(coords, first_point, n_points_block, ::Val{NDIMS},
                                    ::Val{BLOCK_SIZE}) where {NDIMS, BLOCK_SIZE}
     # `BLOCK_SIZE` points starting at `first_point`, but repeating the last point
