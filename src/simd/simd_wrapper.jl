@@ -154,6 +154,11 @@ for (op, intrinsic) in ((:+, :fadd), (:-, :fsub), (:*, :fmul), (:/, :fdiv))
                                                        SIMD.Intrinsics.FastMath.arcp |
                                                        SIMD.Intrinsics.FastMath.nsz)
 
+        # SIMD.jl only offers no flags (`+` on `Vec`) or all flags (`@fastmath`).
+        # To pass custom flags, we have to call the intrinsics directly.
+        # They operate on the raw LLVM vector `Vec.data`, so we unwrap `a.data.data`
+        # and wrap the result in a `Vec` again.
+        # This is exactly how SIMD.jl implements the operators on `Vec`.
         data = SIMD.Intrinsics.$intrinsic(a.data.data, b.data.data, fastmath_flags)
         return SIMDReal(Vec(data))
     end
