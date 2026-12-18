@@ -139,20 +139,6 @@ for op in (:+, :-, :*, :/, :min, :max)
     end
 end
 
-# TODO next PR
-# const LANES_FASTMATH = SIMD.Intrinsics.FastMathFlags(SIMD.Intrinsics.FastMath.contract |
-#                                                      SIMD.Intrinsics.FastMath.reassoc |
-#                                                      SIMD.Intrinsics.FastMath.arcp |
-#                                                      SIMD.Intrinsics.FastMath.nsz)
-
-# for (op, intrinsic) in ((:+, :fadd), (:-, :fsub), (:*, :fmul), (:/, :fdiv))
-#     @eval @inline function Base.$op(a::SIMDReal{N, T},
-#                                     b::SIMDReal{N, T}) where {N, T <: AbstractFloat}
-#         data = SIMD.Intrinsics.$intrinsic(a.data.data, b.data.data, LANES_FASTMATH)
-#         return SIMDReal(Vec(data))
-#     end
-# end
-
 # Fast math versions.
 for op in (:add_fast, :sub_fast, :mul_fast, :div_fast)
     @eval @inline function Base.FastMath.$op(a::SIMDReal{N, T},
@@ -265,32 +251,6 @@ end
 @inline map_simdreal(f, x::SIMDReal) = f(x)
 @inline map_simdreal(f, x::SVector) = SVector(map_simdreal(f, Tuple(x)))
 @inline map_simdreal(f, x::Tuple) = map(@inline(y -> map_simdreal(f, y)), x)
-
-# TODO next PR
-# # Reduce all lanes with `op` by halving the number of lanes in every step.
-# @inline function reduce_simdreal(op, x, ::Val{N}) where {N}
-#     y = @inline op(map_simdreal(lower_half, x), map_simdreal(upper_half, x))
-#     return reduce_simdreal(op, y, Val(div(N, 2)))
-# end
-
-# @inline reduce_simdreal(op, x, ::Val{1}) = map_simdreal(@inline(y -> y.data[1]), x)
-
-# # Apply `f` to all `SIMDReal` of numbers, `SVector`s and tuples.
-# @inline map_simdreal(f, x::SIMDReal) = f(x)
-# @inline map_simdreal(f, x::SVector) = SVector(map_simdreal(f, Tuple(x)))
-# @inline map_simdreal(f, x::Tuple) = map(@inline(y -> map_simdreal(f, y)), x)
-
-# @inline function lower_half(x::SIMDReal{N}) where {N}
-#     return SIMDReal(shufflevector(x.data, Val(lower_half(Val(N)))))
-# end
-
-# @inline function upper_half(x::SIMDReal{N}) where {N}
-#     return SIMDReal(shufflevector(x.data, Val(upper_half(Val(N)))))
-# end
-
-# # `1:(N ÷ 2)` and `(N ÷ 2 + 1):N` as tuples.
-# lower_half(::Val{N}) where {N} = ntuple(@inline(i -> i - 1), Val(div(N, 2)))
-# upper_half(::Val{N}) where {N} = ntuple(@inline(i -> div(N, 2) + i - 1), Val(div(N, 2)))
 
 # ==========================================================================================
 # Indexing arrays with `SIMDIndex`
