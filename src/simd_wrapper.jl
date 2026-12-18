@@ -133,9 +133,34 @@ Base.show(io::IO, x::SIMDBool) = print(io, "SIMDBool", Tuple(x.data))
 
 # Arithmetic. Mixed arguments are promoted by the generic methods of `Base`
 # and the `promote_rule`s above.
+# For floating-point numbers, `+`, `-`, `*`, `/` are implemented with fastmath flags below.
 for op in (:+, :-, :*, :/, :min, :max)
     @eval @inline function Base.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
         return SIMDReal($op(a.data, b.data))
+    end
+end
+
+# Call the LLVM intrinsics for floating-point arithmetic with fastmath flags
+# to automatically use fastmath for vector operations.
+for (op, intrinsic) in ((:+, :fadd), (:-, :fsub), (:*, :fmul), (:/, :fdiv))
+    @eval @inline function Base.$op(a::SIMDReal{N, T},
+                                    b::SIMDReal{N, T}) where {N, T <: AbstractFloat}
+        # `contract` + `reassoc` + `arcp` + `nsz` allows the compiler to rearrange and combine
+        # operations, which only produces different rounding errors in the same order.
+        # `@fastmath` additionally sets `nnan`, `ninf` and `afn`, which does not improve
+        # performance here and can produce incorrect results for `NaN` and `Inf` values.
+        fastmath_flags = SIMD.Intrinsics.FastMathFlags(SIMD.Intrinsics.FastMath.contract |
+                                                       SIMD.Intrinsics.FastMath.reassoc |
+                                                       SIMD.Intrinsics.FastMath.arcp |
+                                                       SIMD.Intrinsics.FastMath.nsz)
+
+        # SIMD.jl only offers no flags (`+` on `Vec`) or all flags (`@fastmath`).
+        # To pass custom flags, we have to call the intrinsics directly.
+        # They operate on the raw LLVM vector `Vec.data`, so we unwrap `a.data.data`
+        # and wrap the result in a `Vec` again.
+        # This is exactly how SIMD.jl implements the operators on `Vec`.
+        data = SIMD.Intrinsics.$intrinsic(a.data.data, b.data.data, fastmath_flags)
+        return SIMDReal(Vec(data))
     end
 end
 
@@ -242,15 +267,30 @@ end
 @inline to_simdreal(n::Val, x::SVector) = SVector(to_simdreal(n, Tuple(x)))
 @inline to_simdreal(n::Val, x::Tuple) = map(@inline(y -> to_simdreal(n, y)), x)
 
-# Reduce all lanes with `op`, one lane after the other.
+# Reduce all lanes with `op` by halving the number of lanes in every step.
 @inline function reduce_simdreal(op, x, ::Val{N}) where {N}
-    return reduce(op, ntuple(i -> map_simdreal(y -> y.data[i], x), Val(N)))
+    y = @inline op(map_simdreal(lower_half, x), map_simdreal(upper_half, x))
+    return reduce_simdreal(op, y, Val(N ÷ 2))
 end
+
+@inline reduce_simdreal(op, x, ::Val{1}) = map_simdreal(@inline(y -> y.data[1]), x)
 
 # Apply `f` to all `SIMDReal` of numbers, `SVector`s and tuples.
 @inline map_simdreal(f, x::SIMDReal) = f(x)
 @inline map_simdreal(f, x::SVector) = SVector(map_simdreal(f, Tuple(x)))
 @inline map_simdreal(f, x::Tuple) = map(@inline(y -> map_simdreal(f, y)), x)
+
+@inline function lower_half(x::SIMDReal{N}) where {N}
+    return SIMDReal(shufflevector(x.data, Val(lower_half(Val(N)))))
+end
+
+@inline function upper_half(x::SIMDReal{N}) where {N}
+    return SIMDReal(shufflevector(x.data, Val(upper_half(Val(N)))))
+end
+
+# `1:(N ÷ 2)` and `(N ÷ 2 + 1):N` as tuples.
+lower_half(::Val{N}) where {N} = ntuple(@inline(i -> i - 1), Val(N ÷ 2))
+upper_half(::Val{N}) where {N} = ntuple(@inline(i -> N ÷ 2 + i - 1), Val(N ÷ 2))
 
 # ==========================================================================================
 # Indexing arrays with `SIMDIndex`

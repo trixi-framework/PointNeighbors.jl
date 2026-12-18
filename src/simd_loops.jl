@@ -66,8 +66,8 @@ On GPUs, the regular neighbor loop is used.
 - `block_size = 8`: The number of consecutive candidate points of each block, which is the
                     number of SIMD lanes of the values passed to the function of
                     [`mapreduce_neighbor`](@ref).
-                    The remaining points of each row of cells (fewer than `block_size`) are
-                    computed by the regular scalar loop.
+                    If the neighbor point set has fewer than `block_size` points,
+                    the regular neighbor loop is used.
 
 See also [`AbstractSIMDLoop`](@ref).
 """
