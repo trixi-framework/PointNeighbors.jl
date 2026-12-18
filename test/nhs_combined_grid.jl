@@ -639,26 +639,16 @@ end;
         @test n_neighbors == [Float64(result[2][1]) for result in expected]
     end
 
-    @testset verbose=true "Single Point Set, $(length(cloud_size))D, $ELTYPE, search radius $search_radius_" for (cloud_size,
-                                                                                                                  search_radius_,
-                                                                                                                  ELTYPE) in
-                                                                                                                 [
-        ((30,
-          31),
-         2.5,
-         Float64),
-        ((10,
-          11,
-          12),
-         2.5,
-         Float32),
-        # Up to 125 points per cell, which requires
-        # multiple groups of blocks in the filter
-        ((20,
-          21,
-          22),
-         4.5,
-         Float64)]
+    # The last case has up to 125 points per cell, which requires multiple groups of
+    # blocks in the filter.
+    cases = [((30, 31), 2.5, Float64), ((10, 11, 12), 2.5, Float32),
+        ((20, 21, 22), 4.5, Float64)]
+    function point_set_testset_name(cloud_size, search_radius, ELTYPE)
+        return "Single Point Set, $(length(cloud_size))D, $ELTYPE, " *
+               "search radius $search_radius"
+    end
+    @testset verbose=true "$(point_set_testset_name(case...))" for case in cases
+        cloud_size, search_radius_, ELTYPE = case
         coords_ = [convert.(ELTYPE,
                             point_cloud(cloud_size, search_radius_, shuffle = true))]
         nhs_ = sorting_nhs(coords_, search_radius_)
