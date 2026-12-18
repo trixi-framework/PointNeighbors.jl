@@ -5,7 +5,7 @@
         # A partially filled block, a full block (which needs all bits of `n_points`),
         # and a large first point.
         for (first_point, n_points) in ((1, 1), (17, block_size - 1), (5, block_size),
-                                        (10^9, block_size))
+             (10^9, block_size))
             packed = PointNeighbors.pack_neighbor_block(first_point, n_points,
                                                         val_block_size)
             @test PointNeighbors.unpack_neighbor_block(packed, val_block_size) ==
