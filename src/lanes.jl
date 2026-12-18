@@ -91,15 +91,18 @@ Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(lane_indice
 
 @inline SIMDReal{N, T}(x::Real) where {N, T} = SIMDReal(Vec{N, T}(convert(T, x)))
 @inline SIMDReal{N, T}(x::SIMDReal{N}) where {N, T} = SIMDReal(convert(Vec{N, T}, x.data))
-@inline SIMDReal{N, T}(x::SIMDIndex{N}) where {N, T} = SIMDReal(convert(Vec{N, T},
-                                                            lane_indices(x)))
+@inline SIMDReal{N, T}(x::SIMDIndex{N}) where {N,
+                                               T} = SIMDReal(convert(Vec{N, T},
+                                                                     lane_indices(x)))
 
 # Arithmetic mixing `SIMDReal` with `Real`.
-@inline function Base.promote_rule(::Type{SIMDReal{N, T}}, ::Type{S}) where {N, T, S <: Real}
+@inline function Base.promote_rule(::Type{SIMDReal{N, T}},
+                                   ::Type{S}) where {N, T, S <: Real}
     return SIMDReal{N, promote_type(T, S)}
 end
 
-@inline function Base.promote_rule(::Type{SIMDReal{N, T}}, ::Type{SIMDReal{N, S}}) where {N, T, S}
+@inline function Base.promote_rule(::Type{SIMDReal{N, T}},
+                                   ::Type{SIMDReal{N, S}}) where {N, T, S}
     return SIMDReal{N, promote_type(T, S)}
 end
 
@@ -152,7 +155,8 @@ end
 
 # Fast math versions.
 for op in (:add_fast, :sub_fast, :mul_fast, :div_fast)
-    @eval @inline function Base.FastMath.$op(a::SIMDReal{N, T}, b::SIMDReal{N, T}) where {N, T}
+    @eval @inline function Base.FastMath.$op(a::SIMDReal{N, T},
+                                             b::SIMDReal{N, T}) where {N, T}
         return SIMDReal(Base.FastMath.$op(a.data, b.data))
     end
 end
@@ -208,12 +212,15 @@ end
 
 for op in (:&, :|, :xor)
     @eval begin
-        @inline Base.$op(a::SIMDBool{N}, b::SIMDBool{N}) where {N} = SIMDBool($op(a.data,
-                                                                                  b.data))
-        @inline Base.$op(a::Bool, b::SIMDBool{N}) where {N} = $op(SIMDBool(Vec{N, Bool}(a)),
-                                                                  b)
-        @inline Base.$op(a::SIMDBool{N}, b::Bool) where {N} = $op(a,
-                                                                  SIMDBool(Vec{N, Bool}(b)))
+        @inline Base.$op(a::SIMDBool{N},
+                         b::SIMDBool{N}) where {N} = SIMDBool($op(a.data,
+                                                                  b.data))
+        @inline Base.$op(a::Bool,
+                         b::SIMDBool{N}) where {N} = $op(SIMDBool(Vec{N, Bool}(a)),
+                                                         b)
+        @inline Base.$op(a::SIMDBool{N},
+                         b::Bool) where {N} = $op(a,
+                                                  SIMDBool(Vec{N, Bool}(b)))
     end
 end
 
@@ -343,7 +350,8 @@ end
 
     # Rows of `PtrArray`s are `PtrArray`s with a stride.
     if stride(A, 1) != 1
-        return GC.@preserve A unsafe_gather_simdreal(pointer(A), Int(stride(A, 1)), neighbor)
+        return GC.@preserve A unsafe_gather_simdreal(pointer(A), Int(stride(A, 1)),
+                                                     neighbor)
     end
 
     return GC.@preserve A unsafe_load_simdreal(pointer(A), neighbor)
