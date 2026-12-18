@@ -58,9 +58,9 @@ end
 struct BlockFilter
     # One column for each point of the current block with the list of its neighbor blocks,
     # which are the candidates that contain at least one neighbor of this point.
-    neighbor_blocks   :: Matrix{NeighborBlock}
+    neighbor_blocks::Matrix{NeighborBlock}
     # Number of neighbor blocks of each point of the current block.
-    n_neighbor_blocks :: Vector{Int}
+    n_neighbor_blocks::Vector{Int}
 end
 
 function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
@@ -118,9 +118,9 @@ struct NeighborBlocksOfPoint{BLOCK_SIZE, NC, NHS, P, PC}
     point               :: P
     point_coords        :: PC
     # The filter of this point's block.
-    filter              :: BlockFilter
+    filter::BlockFilter
     # The lane of this point in its block.
-    lane                :: Int
+    lane::Int
 
     function NeighborBlocksOfPoint{BLOCK_SIZE}(neighbor_coords, neighborhood_search, point,
                                                point_coords, filter,

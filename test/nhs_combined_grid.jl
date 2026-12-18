@@ -480,7 +480,7 @@ end;
 
     @testset "SIMD Loop Block Size" begin
         @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop,
-                                              BlockListSIMDLoop)
+                                  BlockListSIMDLoop)
             @test SIMDLoop() === SIMDLoop{8}()
             @test SIMDLoop(block_size = 16) === SIMDLoop{16}()
             @test PointNeighbors.block_size(SIMDLoop(block_size = 4)) == 4
@@ -494,7 +494,7 @@ end;
 
     @testset "Unsupported SIMD Loops" begin
         @testset "$(nameof(typeof(simd_loop)))" for simd_loop in (NaiveSIMDLoop(),
-                                                                  BlockListSIMDLoop())
+                                                     BlockListSIMDLoop())
             message = "`$(nameof(typeof(simd_loop)))()` requires a " *
                       "`SortingGridNeighborhoodSearch`"
             @test_throws message GridNeighborhoodSearch{3}(; simd_loop)
