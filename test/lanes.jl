@@ -18,7 +18,8 @@
         @test values(x^0.5) === x_tuple .^ 0.5
         @test values(muladd(x, y, x)) === muladd.(x_tuple, y_tuple, x_tuple)
         @test x + 1 isa SIMDReal{4, Float64}
-        @test Float32(1) * SIMDReal(Vec(1.0f0, 2.0f0, 3.0f0, 4.0f0)) isa SIMDReal{4, Float32}
+        @test Float32(1) * SIMDReal(Vec(1.0f0, 2.0f0, 3.0f0, 4.0f0)) isa
+              SIMDReal{4, Float32}
         @test values(-x) === .-x_tuple
         @test values(abs(-x)) === x_tuple
         @test values(inv(x)) === inv.(x_tuple)
@@ -50,7 +51,8 @@
         x32 = SIMDReal(Vec(1.0f0, 2.0f0, 3.0f0, 4.0f0))
         @test x32 + x isa SIMDReal{4, Float64}
         @test values(x32 + x) === 2 .* x_tuple
-        @test promote_type(SIMDReal{4, Int32}, SIMDReal{4, Float32}) === SIMDReal{4, Float32}
+        @test promote_type(SIMDReal{4, Int32}, SIMDReal{4, Float32}) ===
+              SIMDReal{4, Float32}
         @test convert(SIMDReal{4, Float64}, 1) isa SIMDReal{4, Float64}
         @test values(convert(SIMDReal{4, Float64}, 1)) === (1.0, 1.0, 1.0, 1.0)
         @test convert(SIMDReal{4, Float32}, x) isa SIMDReal{4, Float32}
@@ -117,7 +119,8 @@
     @testset "Reduction" begin
         @test PointNeighbors.reduce_simdreal(+, x, Val(4)) === sum(x_tuple)
         @test PointNeighbors.reduce_simdreal(((a1, a2), (b1, b2)) -> (a1 + b1, max(a2, b2)),
-                                          (x, y), Val(4)) === (sum(x_tuple), maximum(y_tuple))
+                                             (x, y), Val(4)) ===
+              (sum(x_tuple), maximum(y_tuple))
     end
 
     @testset "Indexing" begin
@@ -132,7 +135,8 @@
 
         B = reshape(collect(1.0:36.0), 3, 12)
         @test values(B[2, neighbor]) === Tuple(B[2, neighbor_range])
-        @test values(PermutedDimsArray(copy(B'), (2, 1))[2, neighbor]) === Tuple(B[2, neighbor_range])
+        @test values(PermutedDimsArray(copy(B'), (2, 1))[2, neighbor]) ===
+              Tuple(B[2, neighbor_range])
         @test values(copy(B')[neighbor, 2]) === Tuple(B[2, neighbor_range])
         # Parents without a method of `getindex` for `SIMDIndex` fail,
         # like a `PermutedDimsArray` of a `view` of a matrix.
