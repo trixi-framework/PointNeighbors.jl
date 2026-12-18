@@ -147,8 +147,9 @@ function benchmark_wcsph_rhs(neighborhood_search, coordinates;
     u2_ode = similar(u_ode)
     # Perturb on the CPU and copy directly into `u2_ode` to avoid a temporary copy
     # on the device.
-    copyto!(u2_ode, vec(perturbed_coordinates(u_matrix, neighborhood_search,
-                                              default_backend(u_matrix))))
+    copyto!(u2_ode,
+            vec(perturbed_coordinates(u_matrix, neighborhood_search,
+                                      default_backend(u_matrix))))
 
     (; f1, f2) = ode.f
     function rhs!(dv_ode, du_ode, v_ode, u_ode, p)
