@@ -11,9 +11,9 @@ behave like a `Real`.
 
 When `simd` is activated for [`foreach_point`](@ref) and a SIMD-compatible neighborhood
 search implementation is used (see the docs of `foreach_point` for details),
-[`mapreduce_neighbor`](@ref) and [`foreach_neighbor`](@ref) pass particle values as `SIMDReal`
-instead of real numbers and particle indices as [`SIMDIndex`](@ref) instead of Integers
-to the neighbor function, which is then called once for each block of neighbors.
+[`mapreduce_neighbor`](@ref) and [`foreach_neighbor`](@ref) pass particle values as
+`SIMDReal` instead of real numbers and particle indices as [`SIMDIndex`](@ref) instead of
+Integers to the neighbor function, which is then called once for each block of neighbors.
 
 These types behave like a single real number, in the same way as a `ForwardDiff.Dual`
 flows through generic code. Indexing arrays with `SIMDIndex` returns `SIMDReal`
