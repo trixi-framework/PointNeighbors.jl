@@ -600,6 +600,32 @@ end;
         initialize!(nhs, 2, coords2)
     end
 
+    @testset "Ranges with Few Points at the Array Bounds" begin
+        # The first and the last three points in the sorted order are in isolated clusters,
+        # so their ranges have fewer points than a block and are at the array bounds.
+        offsets = 0.5 * rand(Random.Xoshiro(5), 2, 16)
+        coords_ = offsets .+ [zeros(3); fill(5.0, 10); fill(10.0, 3)]'
+        n_points = size(coords_, 2)
+
+        @testset "Block Size $block_size" for block_size in (4, 8, 16)
+            nhs_ = sorting_nhs([coords_], 1.0; simd_loop = NaiveSIMDLoop(; block_size))
+            system_coords, _ = sorted_coords(nhs_, [coords_], 1)
+
+            # `values[neighbor]` throws a `BoundsError` if any lane is out of bounds.
+            values = collect(1.0:n_points)
+            f_checked(point, neighbor, pos_diff, distance) = values[neighbor]
+            results = zeros(n_points)
+            foreach_point(system_coords, system_coords, grid_nhs_pair(nhs_, 1, 1);
+                          parallelization_backend = SerialBackend(),
+                          simd = Val(true)) do point, neighbors
+                results[point] = mapreduce_neighbor(f_checked, +, neighbors; init = 0.0)
+            end
+
+            expected = neighbor_sums_expected(system_coords, system_coords, 1.0)
+            @test results == [Float64(result[2][1]) for result in expected]
+        end
+    end
+
     @testset "Different Element Types" begin
         # With `simd = Val(true)`, all coordinates must have the same type
         system_coords, _ = sorted_coords(nhs, coords, 1)

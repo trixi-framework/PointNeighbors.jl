@@ -15,9 +15,8 @@
 # - Each SIMD lane keeps its own partial result across all blocks, and the lanes are only
 #   reduced once per point.
 # - The remaining points of each range (fewer than `BLOCK_SIZE`) are computed with one
-#   more block that ends at the end of the range. This block is shifted to the left,
-#   so that its points are still contiguous in memory, and its lanes of points that
-#   have already been computed are discarded.
+#   more block, whose lanes of points outside the range are discarded.
+#   This block is only shifted to the left if it would exceed the end of the arrays.
 #
 # TODO references
 
@@ -174,9 +173,8 @@ end
 end
 
 # Compute the remaining neighbors `first_point:last_point` of a range, which are fewer than
-# `BLOCK_SIZE`, with one block of `BLOCK_SIZE` points that ends at `last_point`.
-# This block is shifted to the left, so that vector loads of length `BLOCK_SIZE` are in bounds.
-# The lanes of the points before `first_point` have already been computed and are discarded
+# `BLOCK_SIZE`, with one block of `BLOCK_SIZE` points that contains all of them.
+# The lanes of the points outside of `first_point:last_point` are discarded
 # like the lanes of points that are not neighbors.
 @inline function mapreduce_remaining_block(f, op, result, neighbors, first_point,
                                            last_point,
@@ -184,8 +182,11 @@ end
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
     search_radius2 = search_radius(neighborhood_search)^2
 
-    # This is >= 1 because `size(neighbor_coords, 2) < BLOCK_SIZE` is checked above.
-    load_point = last_point - BLOCK_SIZE + 1
+    # Start the block at `first_point`, but shift it to the left if it would exceed the end
+    # of the arrays. `last_load_point` is >= 1 because `foreach_point_inner` uses
+    # the scalar loop if there are fewer than `BLOCK_SIZE` neighbor points.
+    last_load_point = size(neighbor_coords, 2) - BLOCK_SIZE + 1
+    load_point = min(first_point, last_load_point)
     neighbor = SIMDRange{BLOCK_SIZE}(load_point)
     pos_diff = position_difference(point_coords, neighbor_coords, neighbor,
                                    neighborhood_search)
