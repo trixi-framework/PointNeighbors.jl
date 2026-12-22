@@ -665,8 +665,10 @@ end;
         system_coords, _ = sorted_coords(nhs, coords, 1)
         pair = grid_nhs_pair(nhs, 1, 1)
 
+        # Errors thrown in a threaded loop can crash the other threads.
         function run_simd(f_)
             foreach_point(system_coords, system_coords, pair;
+                          parallelization_backend = SerialBackend(),
                           simd = Val(true)) do point, neighbors
                 mapreduce_neighbor(f_, +, neighbors; init = 0.0)
             end
