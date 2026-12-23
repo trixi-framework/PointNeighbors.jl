@@ -127,7 +127,7 @@
         # A contiguous range of indices, 4 lanes long, starting at 3.
         neighbor = SIMDRange{4}(3)
         neighbor_range = 3:6
-        @test Tuple(PointNeighbors.lane_indices(neighbor)) === (3, 4, 5, 6)
+        @test Tuple(PointNeighbors.index_vec(neighbor)) === (3, 4, 5, 6)
         @test values(neighbor + x) === Tuple(neighbor_range) .+ x_tuple
 
         A = collect(1.0:10.0)

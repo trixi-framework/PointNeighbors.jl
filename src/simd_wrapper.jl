@@ -82,17 +82,17 @@ struct SIMDRange{N} <: SIMDIndex{N}
     @inline SIMDRange{N}(first::Int) where {N} = new{N}(first)
 end
 
-# The indices of all lanes as a SIMD vector.
-@inline function lane_indices(x::SIMDRange{N}) where {N}
+# The point indices of all neighbors as a `Vec`.
+@inline function index_vec(x::SIMDRange{N}) where {N}
     return x.first + Vec(ntuple(@inline(i -> i - 1), Val(N)))
 end
 
-Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(lane_indices(x)))
+Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(index_vec(x)))
 
 @inline SIMDReal{N, T}(x::Real) where {N, T} = SIMDReal(Vec{N, T}(convert(T, x)))
 @inline SIMDReal{N, T}(x::SIMDReal{N}) where {N, T} = SIMDReal(convert(Vec{N, T}, x.data))
 @inline function SIMDReal{N, T}(x::SIMDIndex{N}) where {N, T}
-    return SIMDReal(convert(Vec{N, T}, lane_indices(x)))
+    return SIMDReal(convert(Vec{N, T}, index_vec(x)))
 end
 
 # Arithmetic mixing `SIMDReal` with `Real`.
@@ -237,7 +237,7 @@ end
 # Convert to `SIMDReal`: scalars are broadcast to all lanes, `SIMDReal` are passed through,
 # and `SIMDIndex` become `SIMDReal` of their indices.
 @inline to_simdreal(::Val{N}, x::SIMDReal{N}) where {N} = x
-@inline to_simdreal(::Val{N}, x::SIMDIndex{N}) where {N} = SIMDReal(lane_indices(x))
+@inline to_simdreal(::Val{N}, x::SIMDIndex{N}) where {N} = SIMDReal(index_vec(x))
 @inline to_simdreal(::Val{N}, x::Real) where {N} = SIMDReal{N, typeof(x)}(x)
 @inline to_simdreal(n::Val, x::SVector) = SVector(to_simdreal(n, Tuple(x)))
 @inline to_simdreal(n::Val, x::Tuple) = map(@inline(y -> to_simdreal(n, y)), x)
@@ -296,7 +296,7 @@ Load the values at `ptr + sizeof(T) * stride * (i - 1)` for all indices `i` of `
 as [`SIMDReal`](@ref) with a SIMD gather and without bounds checks.
 """
 @inline function unsafe_gather_simdreal(ptr::Ptr{T}, stride, neighbor) where {T}
-    offsets = (lane_indices(neighbor) - 1) * (sizeof(T) * stride)
+    offsets = (index_vec(neighbor) - 1) * (sizeof(T) * stride)
     return SIMDReal(vgather(ptr + offsets))
 end
 
