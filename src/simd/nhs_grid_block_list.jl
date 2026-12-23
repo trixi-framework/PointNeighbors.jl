@@ -203,11 +203,9 @@ function foreach_point_block_list_inner(f::T, system_coords, neighbor_coords,
     # The points of the cell lists are simply `1:n` for sorted points.
     # With these checks, we can skip all bounds checks for loading coordinates.
     # The SIMD loads in `mapreduce_neighbor` load at least `BLOCK_SIZE` neighbor points.
-    if SAFE
-        checkbounds(system_coords, NDIMS, Base.OneTo(n_points_in_cells(system_cells)))
-        checkbounds(neighbor_coords, NDIMS,
-                    Base.OneTo(max(n_points_in_cells(neighbor_cells), BLOCK_SIZE)))
-    end
+    checkbounds(system_coords, NDIMS, Base.OneTo(n_points_in_cells(system_cells)))
+    checkbounds(neighbor_coords, NDIMS,
+                Base.OneTo(max(n_points_in_cells(neighbor_cells), BLOCK_SIZE)))
 
     n_tasks_ = n_tasks(parallelization_backend)
     max_points_neighbor = max_points_in_cells(neighbor_cells)
