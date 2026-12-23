@@ -352,6 +352,8 @@ end
     rows = neighboring_rows(cell)
 
     return ntuple(Val(3^(NDIMS - 1))) do i
+        @inline
+
         # The three cells of the row are consecutive in the cell list,
         # so their points are contiguous because the points are sorted by cell.
         # `rows[i]` is the Cartesian index of the first cell of the row.
