@@ -31,7 +31,7 @@ const SortedGridNHS = GridNeighborhoodSearch{<:Any, <:Any,
 n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) - 1
 
 # Use the naive SIMD loop for sorted points on CPUs only when it is selected explicitly.
-# By default, the block-list SIMD loop is used (see `nhs_grid_block_list.jl`).
+# By default, the dense SIMD loop is used (see `dense_neighbor_lists.jl`).
 @inline function select_simd_loop(simd_loop::NaiveSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
                                   ::AbstractThreadingBackend)
     return simd_loop

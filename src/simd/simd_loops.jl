@@ -142,12 +142,13 @@ temporary lists of true neighbor points on CPUs for a pair of point sets of a
 [`CombinedGridNeighborhoodSearch`](@ref) (see [`grid_nhs_pair`](@ref)).
 The points of the outer loop are taken cell by cell in blocks of consecutive points from the
 cell list of the system point set.
-A filter finds the true neighbor particle of each point, and `mapreduce_neighbor` only
+A filter finds the true neighbor points of each point, and `mapreduce_neighbor` only
 visits the true neighbor points (instead of discarding potential neighbors).
 The values of the neighbors are gathered with their indices.
 
-With fewer neighbor points than a block of the filter, `BlockListSIMDLoop(; block_size)`
-is used. On CPUs, this is the default for this neighborhood search.
+`DenseSIMDLoop()` is the default for a [`SortingGridNeighborhoodSearch`](@ref) on CPUs.
+With fewer neighbor points than a block of the filter, it falls back to
+`BlockListSIMDLoop(; block_size)`.
 
 # Keywords
 - `block_size = 8`: The number of neighbors of a dense list that are computed at once,

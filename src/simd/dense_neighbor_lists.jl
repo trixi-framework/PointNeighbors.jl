@@ -13,7 +13,7 @@
 # - As opposed to the block-list version, the filter writes a list of the neighbor points
 #   for every outer point and then (almost) all neighbors in the neighbor loop are real
 #   neighbors.
-# - The neighbor loop consequently compute about 2x fewer neighbors than the block-list
+# - The neighbor loop consequently computes about 2x fewer neighbors than the block-list
 #   version, but the neighbor quantities have to be gathered. The block-list version
 #   used `SIMDRange`s to load the neighbor quantities with `vload`, whereas the dense lists
 #   use `SIMDInt`s to gather the neighbor quantities with `vgather`.
@@ -235,7 +235,7 @@ end
 
             # Call the filter to write the lists of true neighbor particles for each
             # point of the block. This allows `mapreduce_neighbor` to loop (almost) only
-            # over true neighbors and not over all potential neigbors,
+            # over true neighbors and not over all potential neighbors,
             # reducing the number of computed neighbors by about a factor of 2.
             find_neighbor_lists_cells!(lists, system_coords, neighbor_coords,
                                        first_point, n_points_block, row_ranges,
@@ -243,8 +243,8 @@ end
 
             # This is a scalar loop: we don't vectorize over the points of this block
             # but over the points of the neighbor blocks.
-            # We loop over blocks of this cell because `find_neighbor_blocks!`
-            # vectorizes over the points of a block.
+            # We loop over blocks of this cell because `find_neighbor_lists_cells!` loads
+            # each block of potential neighbors only once for all points of a block.
             for lane in 1:n_points_block
                 point = first_point + lane - 1
 
@@ -252,7 +252,7 @@ end
                 is_in_points(point_mask, point) || continue
                 n_points_computed += 1
 
-                # `point` has been bounds checked in `foreach_point_block_list_inner`.
+                # `point` has been bounds checked in `foreach_point_dense_inner`.
                 point_coords = @inbounds extract_svector(system_coords, Val(NDIMS), point)
 
                 neighbors = DenseNeighborsOfPoint{BLOCK_SIZE}(neighbor_coords,

@@ -746,11 +746,11 @@ end;
 
         results_expected = neighbor_sums_expected(system_coords, system_coords,
                                                   search_radius_)
-        # The dense lists require the SoA layout
+        # With the SoA layout, the filter of the dense lists uses SIMD loads.
         system_coords = soa(system_coords)
-        results,
-        is_blocked = neighbor_sums(foreach_point, system_coords, system_coords, pair,
-                                   PolyesterBackend(), Val(true))
+        (results,
+         is_blocked) = neighbor_sums(foreach_point, system_coords, system_coords, pair,
+                                     PolyesterBackend(), Val(true))
         @test all(is_blocked)
         test_results(results, results_expected)
 
