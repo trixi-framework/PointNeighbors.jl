@@ -37,7 +37,8 @@ n_points_in_cells(cells::CompactVectorOfVectors) = last(cells.first_bin_index) -
     return simd_loop
 end
 
-function check_simd_loop(simd_loop::Union{NaiveSIMDLoop, BlockListSIMDLoop},
+function check_simd_loop(simd_loop::Union{NaiveSIMDLoop, BlockListSIMDLoop,
+                                          DenseSIMDLoop},
                          neighborhood_search::GridNeighborhoodSearch)
     if !(neighborhood_search.cell_list isa SortingCellList) ||
        !isnothing(neighborhood_search.periodic_box)

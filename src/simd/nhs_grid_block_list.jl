@@ -1,8 +1,7 @@
 # SIMD-vectorized version of `foreach_point` for the `SortingGridNeighborhoodSearch` on CPUs
 # with lists of neighbor blocks.
 # This is used when `foreach_point` is called with `simd = Val(true)` and the
-# `simd_loop` of the neighborhood search is a `BlockListSIMDLoop` or an `AutoSIMDLoop`
-# (see `select_simd_loop`).
+# `simd_loop` of the neighborhood search is a `BlockListSIMDLoop` (see `select_simd_loop`).
 #
 # To understand the SIMD implementations, start with the `NaiveSIMDLoop`, which is the
 # simplest SIMD-vectorized neighbor loop.
@@ -74,20 +73,23 @@ function BlockFilter(max_points_neighbor_cell::Integer, ndims::Integer,
                        Vector{Int}(undef, BLOCK_SIZE))
 end
 
-# Buffers of the block-list SIMD loop, which are stored in the `GridNeighborhoodSearch`
-# of the system points, so that they don't have to be allocated in every call.
+# Buffers of the block-list and dense SIMD loops, which are stored in the
+# `GridNeighborhoodSearch` of the system points, so that they don't have to be allocated
+# in every call.
 # They only hold intermediate values of a single call and grow when needed.
 # Therefore, the same neighborhood search must not be used in multiple concurrent calls
 # of `foreach_point`.
 struct BlockListBuffers
-    filters       :: Vector{BlockFilter} # One filter per task/thread.
-    point_mask    :: Vector{Bool}        # See `create_point_mask!`.
-    n_points_task :: Vector{Int}         # Number of computed points of each task.
-    next_chunk    :: Threads.Atomic{Int} # See `foreach_cell_chunk`.
+    filters       :: Vector{BlockFilter}        # One filter per task/thread.
+    dense_lists   :: Vector{DenseNeighborLists} # See `resize_dense_lists!`.
+    point_mask    :: Vector{Bool}               # See `create_point_mask!`.
+    n_points_task :: Vector{Int}                # Number of computed points of each task.
+    next_chunk    :: Threads.Atomic{Int}        # See `foreach_cell_chunk`.
 end
 
 function BlockListBuffers()
-    return BlockListBuffers(BlockFilter[], Bool[], Int[], Threads.Atomic{Int}(1))
+    return BlockListBuffers(BlockFilter[], DenseNeighborLists[], Bool[], Int[],
+                            Threads.Atomic{Int}(1))
 end
 
 # Make sure that there is a filter for each task that is large enough for
@@ -133,13 +135,9 @@ struct NeighborBlocksOfPoint{SAFE, BLOCK_SIZE, NC, NHS, P, PC}
     end
 end
 
-# Use the block-list SIMD loop for sorted points on CPUs by default
-# and keep the block size of the `AutoSIMDLoop`.
-@inline function select_simd_loop(simd_loop::AutoSIMDLoop, ::GridNHSPair{<:SortedGridNHS},
-                                  ::AbstractThreadingBackend)
-    return BlockListSIMDLoop{block_size(simd_loop)}()
-end
-
+# Use the block-list SIMD loop for sorted points on CPUs.
+# By default, the dense neighbor lists are used when possible, and otherwise this loop
+# (see `dense_neighbor_lists.jl`).
 @inline function select_simd_loop(simd_loop::BlockListSIMDLoop,
                                   ::GridNHSPair{<:SortedGridNHS},
                                   ::AbstractThreadingBackend)

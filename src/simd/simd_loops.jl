@@ -8,6 +8,8 @@ which selects the neighbor loop of [`foreach_point`](@ref) with `simd = Val(true
 - [`NaiveSIMDLoop()`](@ref NaiveSIMDLoop): A straightforward SIMD-vectorized neighbor loop.
 - [`BlockListSIMDLoop()`](@ref BlockListSIMDLoop): A SIMD-vectorized neighbor loop over
   temporary lists of neighbor blocks, which are found with a filter.
+- [`DenseSIMDLoop()`](@ref DenseSIMDLoop): A SIMD-vectorized neighbor loop over lists
+  of true neighbor particles, which are found with a filter.
 
 The choice only matters for neighborhood searches that implement SIMD-vectorized loops
 (see [`foreach_point`](@ref)). All other neighborhood searches always use the regular
@@ -110,7 +112,8 @@ over the remaining points.
 All `points` passed to [`foreach_point`](@ref) must be in the cell list of the system
 point set.
 With fewer neighbor points than a block, the regular neighbor loop is used.
-This is the default for a [`SortingGridNeighborhoodSearch`](@ref) on CPUs.
+For a [`SortingGridNeighborhoodSearch`](@ref) on CPUs, the default is
+[`DenseSIMDLoop`](@ref), which uses this loop for very few neighbor points.
 
 # Keywords
 - `block_size = 8`: The number of consecutive points of each block, which is the number of
@@ -129,9 +132,45 @@ end
 
 BlockListSIMDLoop(; block_size = 8) = BlockListSIMDLoop{block_size}()
 
+"""
+    DenseSIMDLoop(; block_size = 8)
+
+Option for the `simd_loop` keyword of a [`SortingGridNeighborhoodSearch`](@ref) without
+periodicity.
+[`foreach_point`](@ref) with `simd = Val(true)` uses a SIMD-vectorized neighbor loop with
+temporary lists of true neighbor points on CPUs for a pair of point sets of a
+[`CombinedGridNeighborhoodSearch`](@ref) (see [`grid_nhs_pair`](@ref)).
+The points of the outer loop are taken cell by cell in blocks of consecutive points from the
+cell list of the system point set.
+A filter finds the true neighbor particle of each point, and `mapreduce_neighbor` only
+visits the true neighbor points (instead of discarding potential neighbors).
+The values of the neighbors are gathered with their indices.
+
+With fewer neighbor points than a block of the filter, `BlockListSIMDLoop(; block_size)`
+is used. On CPUs, this is the default for this neighborhood search.
+
+# Keywords
+- `block_size = 8`: The number of neighbors of a dense list that are computed at once,
+                    which is the number of SIMD lanes of the values passed to the function
+                    of [`mapreduce_neighbor`](@ref). The filter uses blocks of twice as
+                    many points for `Float64` coordinates.
+
+See also [`AbstractSIMDLoop`](@ref).
+"""
+struct DenseSIMDLoop{BLOCK_SIZE} <: AbstractSIMDLoop
+    function DenseSIMDLoop{BLOCK_SIZE}() where {BLOCK_SIZE}
+        check_block_size(BLOCK_SIZE)
+
+        return new{BLOCK_SIZE}()
+    end
+end
+
+DenseSIMDLoop(; block_size = 8) = DenseSIMDLoop{block_size}()
+
 @inline block_size(::AutoSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
 @inline block_size(::NaiveSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
 @inline block_size(::BlockListSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
+@inline block_size(::DenseSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE} = BLOCK_SIZE
 
 # The `simd_loop` of a neighborhood search (see `AbstractSIMDLoop`).
 # Neighborhood searches without this option always use the regular neighbor loop.

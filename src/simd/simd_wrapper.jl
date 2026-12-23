@@ -87,6 +87,22 @@ end
     return x.first + Vec(ntuple(@inline(i -> i - 1), Val(N)))
 end
 
+"""
+    SIMDInt{N} <: SIMDIndex{N}
+
+The indices of `N` arbitrary neighbors.
+Indexing an array with a `SIMDInt` gathers the values of the neighbors.
+"""
+struct SIMDInt{N} <: SIMDIndex{N}
+    data::Vec{N, Int32}
+end
+
+# Use loaded values as indices.
+@inline SIMDInt(x::SIMDReal{N, Int32}) where {N} = SIMDInt(x.data)
+
+# The indices are converted to `Int`, so that computing with them doesn't overflow.
+@inline index_vec(x::SIMDInt{N}) where {N} = convert(Vec{N, Int}, x.data)
+
 Base.show(io::IO, x::SIMDIndex) = print(io, nameof(typeof(x)), Tuple(index_vec(x)))
 
 @inline SIMDReal{N, T}(x::Real) where {N, T} = SIMDReal(Vec{N, T}(convert(T, x)))
@@ -329,6 +345,11 @@ end
     return first(inds) <= neighbor.first && neighbor.first + N - 1 <= last(inds)
 end
 
+@inline function checkindex_simdindex(inds, neighbor::SIMDIndex)
+    i = index_vec(neighbor)
+    return all((i >= first(inds)) & (i <= last(inds)))
+end
+
 """
     unsafe_load_simdreal(ptr::Ptr{T}, neighbor::SIMDIndex)
 
@@ -337,6 +358,53 @@ as [`SIMDReal`](@ref) without bounds checks.
 """
 @inline function unsafe_load_simdreal(ptr::Ptr{T}, neighbor::SIMDRange{N}) where {N, T}
     return SIMDReal(vload(Vec{N, T}, ptr + sizeof(T) * (neighbor.first - 1)))
+end
+
+# Neighbors that are not contiguous are gathered.
+@inline function unsafe_load_simdreal(ptr, neighbor::SIMDIndex)
+    return unsafe_gather_simdreal(ptr, 1, neighbor)
+end
+
+@inline function unsafe_load_simdreal(a::AbstractVector, neighbor::SIMDIndex)
+    return GC.@preserve a unsafe_load_simdreal(pointer(a), neighbor)
+end
+
+@inline function unsafe_load_simdreal(a::AbstractVector, neighbor::SIMDInt)
+    return SIMDReal(@inbounds gather_int32(a, neighbor.data))
+end
+
+# TODO remove once https://github.com/eschnett/SIMD.jl/pull/192 is merged
+# and use `vgather` instead, which has the same arguments.
+#
+# `vgather(a, indices)` without bounds checks, but with gather instructions with 32-bit
+# indices (e.g. `vgatherdpd` on x86). With 64-bit indices, the WCSPH interaction with dense
+# lists is about 11% slower on an Intel Xeon w9-3475X (200^3 particles, 36 threads).
+@inline function gather_int32(a, indices::Vec{N, Int32}) where {N}
+    # The indices start at one
+    offsets = convert(Vec{N, Int}, indices) - 1
+    return GC.@preserve a vgather(Vec(getelementptr(pointer(a), offsets.data)))
+end
+
+# Pointers to the elements `i` (starting at 0) of an array of `T` starting at `ptr`.
+# Only the size of the element type is relevant here, so we can always use integers.
+# The conversions in the first and third line are only needed for Julia <=1.11, where `Ptr`
+# is passed as an integer. For Julia >=1.12, they do nothing.
+@generated function getelementptr(ptr::Ptr{T}, i::NTuple{N, VecElement{Int}}) where {T, N}
+    type = "i$(8 * sizeof(T))"
+    arg, argtoptr, ptrtoarg = VERSION >= v"1.12-DEV" ? ("ptr", "bitcast", "bitcast") :
+                              ("i$(Sys.WORD_SIZE)", "inttoptr", "ptrtoint")
+    ir = """
+        %ptr = $argtoptr $arg %0 to $type*
+        %ptrs = getelementptr $type, $type* %ptr, <$N x i$(Sys.WORD_SIZE)> %1
+        %res = $ptrtoarg <$N x $type*> %ptrs to <$N x $arg>
+        ret <$N x $arg> %res
+        """
+
+    return quote
+        $(Expr(:meta, :inline))
+        Base.llvmcall($ir, NTuple{$N, VecElement{Ptr{$T}}},
+                      Tuple{Ptr{$T}, NTuple{$N, VecElement{Int}}}, ptr, i)
+    end
 end
 
 """
@@ -366,7 +434,7 @@ end
                                                      neighbor)
     end
 
-    return GC.@preserve A unsafe_load_simdreal(pointer(A), neighbor)
+    return unsafe_load_simdreal(A, neighbor)
 end
 
 @propagate_inbounds function Base.getindex(A::DenseMatrix{<:SIMDScalar}, i::Int,
@@ -380,14 +448,14 @@ end
 @propagate_inbounds function Base.getindex(A::DenseMatrix{<:SIMDScalar},
                                            neighbor::SIMDIndex, j::Int)
     @boundscheck checkbounds(A, neighbor, j)
-    ptr = pointer(A) + sizeof(eltype(A)) * stride(A, 2) * (j - 1)
 
     # Columns of `PtrArray`s can have a stride.
     if stride(A, 1) != 1
+        ptr = pointer(A) + sizeof(eltype(A)) * stride(A, 2) * (j - 1)
         return GC.@preserve A unsafe_gather_simdreal(ptr, Int(stride(A, 1)), neighbor)
     end
 
-    return GC.@preserve A unsafe_load_simdreal(ptr, neighbor)
+    return unsafe_load_simdreal(@inbounds(view(A, :, j)), neighbor)
 end
 
 @propagate_inbounds function Base.getindex(A::DenseArray{<:SIMDScalar, 3}, i::Int, j::Int,
