@@ -48,7 +48,7 @@ struct DenseNeighborLists
     lists::Matrix{Int32}
     # The number of neighbors in each list (column) is `counts[1, lane]`.
     # The other rows are unused. They keep the counts two cache lines apart, which is
-    # crucial for the performance of the filter (see `append_candidates!`).
+    # crucial for the performance of the filter (see `append_neighbors!`).
     counts::Matrix{Int}
 
     function DenseNeighborLists(n_rows, n_lanes)

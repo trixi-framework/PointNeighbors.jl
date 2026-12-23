@@ -391,8 +391,11 @@ end
 # is passed as an integer. For Julia >=1.12, they do nothing.
 @generated function getelementptr(ptr::Ptr{T}, i::NTuple{N, VecElement{Int}}) where {T, N}
     type = "i$(8 * sizeof(T))"
-    arg, argtoptr, ptrtoarg = VERSION >= v"1.12-DEV" ? ("ptr", "bitcast", "bitcast") :
-                              ("i$(Sys.WORD_SIZE)", "inttoptr", "ptrtoint")
+    if VERSION >= v"1.12-DEV"
+        arg, argtoptr, ptrtoarg = "ptr", "bitcast", "bitcast"
+    else
+        arg, argtoptr, ptrtoarg = "i$(Sys.WORD_SIZE)", "inttoptr", "ptrtoint"
+    end
     ir = """
         %ptr = $argtoptr $arg %0 to $type*
         %ptrs = getelementptr $type, $type* %ptr, <$N x i$(Sys.WORD_SIZE)> %1
