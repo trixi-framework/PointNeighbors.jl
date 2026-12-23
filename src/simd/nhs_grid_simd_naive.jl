@@ -144,36 +144,52 @@ end
 @inline function full_block_neighbors(f, op, result, neighbors, first_point,
                                       ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
-
-    NDIMS = ndims(neighborhood_search)
-    ELTYPE = eltype(neighborhood_search)
     search_radius2 = search_radius(neighborhood_search)^2
 
     # Neighbor becomes a `SIMDIndex`, so everything below is computed for all
     # `BLOCK_SIZE` neighbors at once with SIMD instructions.
     neighbor = SIMDRange{BLOCK_SIZE}(first_point)
-
-    # All neighbors have been bounds checked in `foreach_point_inner`.
-    neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
-                                                      neighbor)
-
-    # Convert to the type of the search radius after computing the difference.
-    pos_diff = SIMDReal{BLOCK_SIZE, ELTYPE}.(point_coords - neighbor_point_coords)
+    pos_diff = position_difference(point_coords, neighbor_coords, neighbor,
+                                   neighborhood_search)
     distance2 = dot(pos_diff, pos_diff)
     is_neighbor = distance2 <= search_radius2
 
     # Skip the block if no point is a neighbor.
     any(is_neighbor.data) || return result
 
+    return process_block(f, op, result, point, neighbor, pos_diff, distance2,
+                         is_neighbor, search_radius2)
+end
+
+# Position differences of the point with coordinates `point_coords` to all neighbors
+# of the `SIMDIndex` `neighbor`.
+@inline function position_difference(point_coords, neighbor_coords,
+                                     neighbor::SIMDIndex{BLOCK_SIZE},
+                                     neighborhood_search) where {BLOCK_SIZE}
+    NDIMS = ndims(neighborhood_search)
+    ELTYPE = eltype(neighborhood_search)
+
+    # All neighbors have been bounds checked in `foreach_point_inner`.
+    neighbor_point_coords = @inbounds extract_svector(neighbor_coords, Val(NDIMS),
+                                                      neighbor)
+
+    # Convert to the type of the search radius after computing the difference.
+    return SIMDReal{BLOCK_SIZE, ELTYPE}.(point_coords - neighbor_point_coords)
+end
+
+# Call the neighbor function once for all points of the block of `neighbor` and combine the
+# results of the points with `is_neighbor` with `result`.
+@inline function process_block(f, op, result, point, neighbor, pos_diff, distance2,
+                               is_neighbor, search_radius2)
     # Use a valid dummy distance (`search_radius`) for points that are not neighbors.
     # Their results are discarded below.
     distance = sqrt(ifelse(is_neighbor, distance2, search_radius2))
 
     value = @inline f(point, neighbor, pos_diff, distance)
 
-    # Don't update the results of the lanes that are not neighbors.
+    # Don't update the results of the points that are not neighbors.
     # Masking (`ifelse`) after `op` compiles to masked operations (for example, one masked
-    # addition per component with AVX-512). Replacing the values of these lanes
+    # addition per component with AVX-512). Replacing the values of these points
     # by `init` before `op` would need an extra select per component.
     return ifelse(is_neighbor, @inline(op(result, value)), result)
 end
