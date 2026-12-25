@@ -160,6 +160,12 @@ for op in (:muladd, :fma)
     end
 end
 
+# There is no SIMD instruction for `exp`, so compute the lanes one by one.
+@inline Base.exp(a::SIMDReal) = SIMDReal(Vec(map(exp, Tuple(a.data))))
+@inline function Base.FastMath.exp_fast(a::SIMDReal)
+    return SIMDReal(Vec(map(Base.FastMath.exp_fast, Tuple(a.data))))
+end
+
 # Small powers like `x^2` and `x^3` are products like for `Float64`.
 @inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{0}) = one(x)
 @inline Base.literal_pow(::typeof(^), x::SIMDReal, ::Val{1}) = x
@@ -211,6 +217,10 @@ for op in (:&, :|, :xor)
         end
     end
 end
+
+# Like for `Bool`, `mask * x` is `x` where `mask` is `true` and zero otherwise.
+@inline Base.:*(mask::SIMDBool, x::Number) = ifelse(mask, x, zero(x))
+@inline Base.:*(x::Number, mask::SIMDBool) = mask * x
 
 # `ifelse` can be vectorized with `vifelse` (LLVM's `select`).
 # This method covers all combinations of `SIMDReal` and scalars, e.g.:

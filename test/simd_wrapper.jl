@@ -26,6 +26,8 @@
         @test values(min(x^2, y)) === min.(x_tuple .^ 2, y_tuple)
         @test values(max(x^2, y)) === max.(x_tuple .^ 2, y_tuple)
         @test values(fma(x, y, x)) === fma.(x_tuple, y_tuple, x_tuple)
+        @test values(exp(-x)) === exp.(.-x_tuple)
+        @test all(values(@fastmath exp(-x)) .≈ exp.(.-x_tuple))
 
         # Small literal powers (<= 3) are products, others use the powers of SIMD.jl.
         @test values(x^0) === x_tuple .^ 0
@@ -91,6 +93,8 @@
         @test values(mask | (x > 3)) === (true, true, false, true)
         @test values(xor(mask, x > 1)) === (true, false, true, true)
         @test values(~mask) === (false, false, true, true)
+        @test values(mask * y) === (5.0, 6.0, 0.0, 0.0)
+        @test values(2 * mask * y) === (10.0, 12.0, 0.0, 0.0)
         @test values(true & mask) === values(mask)
         @test values(mask | false) === values(mask)
 
