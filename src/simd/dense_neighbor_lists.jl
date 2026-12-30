@@ -62,9 +62,11 @@ end
 # `max_points_neighbor_cell` points per neighbor cell.
 function resize_dense_lists!(dense_lists, max_points_neighbor_cell, ndims, n_tasks,
                              ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
-    # A list can contain all points of the `3^ndims` neighbor cells, and one more block
-    # is written after the last neighbor to pad the list.
-    n_rows_min = 3^ndims * max_points_neighbor_cell + BLOCK_SIZE
+    # A list can contain all points of the `3^ndims` neighbor cells.
+    # After the last neighbor, the filter writes up to `FILTER_BLOCK_SIZE` more values,
+    # which are not neighbors (see `vstorec_overwrite`). Later, `BLOCK_SIZE` values are
+    # written there to pad the list.
+    n_rows_min = 3^ndims * max_points_neighbor_cell + max(FILTER_BLOCK_SIZE, BLOCK_SIZE)
 
     # Round up to full cache lines (16 `Int32`s), so that no two tasks share a cache line.
     n_rows = 16 * cld(n_rows_min, 16)
@@ -358,8 +360,10 @@ end
         # `vstorec` is a compress-store: it takes the `indices` of the potential neighbors
         # whose mask `is_neighbor` is true and writes them next to each other in the list
         # of this lane without gaps.
+        # The values after the new neighbors are not used yet, so we can overwrite them,
+        # which is much faster on some CPUs.
         count = @inbounds counts[1, lane]
-        @inbounds vstorec(indices, view(lists, :, lane), count + 1, is_neighbor)
+        @inbounds vstorec_overwrite(indices, view(lists, :, lane), count + 1, is_neighbor)
 
         # Increment the number of neighbors of this lane by the number of new neighbors
         # that have been appended to the list.
@@ -367,6 +371,79 @@ end
     end
 
     return lists
+end
+
+# Whether AVX-512 instructions can be used in `vstorec_overwrite`.
+# This is evaluated when precompiling, so we have to make sure that the code is compiled for
+# the CPU that we are running on (the CPU target `native`, which is the default).
+# LLVM crashes when it compiles an AVX-512 intrinsic for a target without AVX-512,
+# for example with `julia --cpu-target=generic`.
+const USE_AVX512 = let CPUID = Base.BinaryPlatforms.CPUID
+    Sys.ARCH === :x86_64 && unsafe_string(Base.JLOptions().cpu_target) == "native" &&
+        CPUID.test_cpu_feature(CPUID.JL_X86_avx512f)
+end
+
+# `vstorec` is a compress-store: it takes the values of `x` whose `mask` is true
+# and writes them next to each other in `list` without gaps, starting at index `i`.
+# This is the same as `vstorec` (with the same arguments), but it may also overwrite
+# the values after the selected lanes, so there must be space for all lanes of `x`.
+@propagate_inbounds vstorec_overwrite(x, list, i, mask) = vstorec(x, list, i, mask)
+
+# `vstorec` compiles to the AVX-512 instruction `vpcompressd` that writes directly to memory.
+# This instruction is microcoded and very slow on AMD Zen 4 (about 30 ns on an EPYC 9654).
+# Compressing in a register and then storing the whole register only takes about 4 ns.
+# This is hardcoded for vector width 16 because we only need this here.
+# TODO remove this once LLVM does this for Zen 4
+#      (https://github.com/llvm/llvm-project/issues/72530).
+@propagate_inbounds function vstorec_overwrite(x::Vec{16, Int32}, list, i,
+                                               mask::Vec{16, Bool})
+    # Fall back to a regular `vstorec` if AVX-512 is not available.
+    USE_AVX512 || return vstorec(x, list, i, mask)
+
+    @boundscheck checkbounds(list, i:(i + 15))
+
+    # Compress the values of `x` that are selected by `mask` first in a register.
+    compressed = compress_avx512(x, mask)
+
+    # This is the same as `vstore(compressed, list, i)`, but `unsafe_store!` tells LLVM that
+    # only array elements are written.
+    # Context: A Julia array is a small header (data pointer and size) plus the elements.
+    # `vstore` of SIMD.jl is a raw llvmcall store without any aliasing information.
+    # LLVM has to assume that it could write anywhere, including into an array header.
+    # It therefore reloads the pointers and sizes after every store, so in every iteration
+    # of `append_neighbors!`.
+    # Julia's `unsafe_store!` attaches type-based alias information (TBAA) to it, which says
+    # that this is a write to ordinary data, not to an array header. LLVM can then keep
+    # the headers in registers.
+    # `vstore` made the WCSPH interaction about 6% slower on an Intel Xeon w9-3475X
+    # (200^3 particles, 36 threads).
+    GC.@preserve list begin
+        unsafe_store!(Ptr{typeof(compressed.data)}(pointer(list, i)), compressed.data)
+    end
+
+    return list
+end
+
+# Move the lanes of `x` that are selected by `mask` to the front and set the other lanes
+# to zero (`vpcompressd` with a register operand). SIMD.jl only provides the version that
+# writes to memory (`vstorec`). This requires AVX-512 (see `USE_AVX512`).
+@inline function compress_avx512(x::Vec{16, Int32}, mask::Vec{16, Bool})
+    data = Base.llvmcall(("""
+                          declare <16 x i32> @llvm.x86.avx512.mask.compress.v16i32(<16 x i32>, <16 x i32>, <16 x i1>)
+
+                          define <16 x i32> @entry(<16 x i32> %x, <16 x i8> %m) #0 {
+                              %mask = trunc <16 x i8> %m to <16 x i1>
+                              %r = call <16 x i32> @llvm.x86.avx512.mask.compress.v16i32(<16 x i32> %x, <16 x i32> zeroinitializer, <16 x i1> %mask)
+                              ret <16 x i32> %r
+                          }
+
+                          attributes #0 = { alwaysinline }
+                          """, "entry"),
+                         NTuple{16, VecElement{Int32}},
+                         Tuple{NTuple{16, VecElement{Int32}}, NTuple{16, VecElement{Bool}}},
+                         x.data, mask.data)
+
+    return Vec(data)
 end
 
 # `position_difference` and `process_block` are defined in `nhs_grid_simd_naive.jl`.
