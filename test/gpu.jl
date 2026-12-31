@@ -58,6 +58,9 @@ end
     include("../benchmarks/benchmarks.jl")
 
     search_radius_factor = supports_double_precision ? 3.0 : 3.0f0
+    # Sorting the columns of a matrix is not supported by Metal.jl and by the versions
+    # of AMDGPU.jl that are used here.
+    sort_neighbor_lists = !(POINTNEIGHBORS_TEST_ in ("amdgpu", "metal"))
 
     # Only test the workloads of this package. The SPH workloads are TrixiParticles.jl code.
     benchmarks = (benchmark_count_neighbors, benchmark_n_body, benchmark_update_alternating)
@@ -71,7 +74,8 @@ end
             @testset "$(nameof(benchmark))" for benchmark in benchmarks
                 @trixi_test_nowarn run_benchmark_gpu(benchmark, size, 1;
                                                      parallelization_backend,
-                                                     search_radius_factor)
+                                                     search_radius_factor,
+                                                     sort_neighbor_lists)
             end
         end
     finally

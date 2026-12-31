@@ -195,7 +195,7 @@ end
 
 """
     run_benchmark_gpu(benchmark, n_points_per_dimension, iterations;
-                      max_neighbors = 128, kwargs...)
+                      max_neighbors = 128, sort_neighbor_lists = true, kwargs...)
 
 Shortcut to call [`run_benchmark`](@ref) with all GPU-compatible neighborhood search
 implementations:
@@ -222,6 +222,9 @@ the default) to run in single precision.
                          search. This needs to be increased for a larger
                          `search_radius_factor` and can be decreased if the benchmark runs
                          out of memory.
+- `sort_neighbor_lists = true`: Whether to sort the precomputed neighbor lists.
+                         Pass `false` on Metal or with AMDGPU.jl versions that don't support
+                         column-wise sorting.
 
 See [`run_benchmark`](@ref) for a list of additional available keywords.
 
@@ -236,11 +239,12 @@ run_benchmark_gpu(benchmark_n_body, (10, 10), 3; parallelization_backend = CUDAB
 """
 function run_benchmark_gpu(benchmark, n_points_per_dimension, iterations;
                            parallelization_backend = PolyesterBackend(),
-                           max_neighbors = 128, kwargs...)
+                           max_neighbors = 128, sort_neighbor_lists = true, kwargs...)
     grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension, iterations)
     precomputed_nhs = create_precomputed_neighborhood_search(grid_nhs,
                                                              parallelization_backend;
-                                                             max_neighbors)
+                                                             max_neighbors,
+                                                             sort_neighbor_lists)
     neighborhood_searches = (grid_nhs, precomputed_nhs)
 
     names = ["GridNeighborhoodSearch with FullGridCellList";;
@@ -292,7 +296,7 @@ end
 
 """
     run_benchmark_precomputed(benchmark, n_points_per_dimension, iterations;
-                              max_neighbors = 128, kwargs...)
+                              max_neighbors = 128, sort_neighbor_lists = true, kwargs...)
 
 Shortcut to call [`run_benchmark`](@ref) with a `PrecomputedNeighborhoodSearch`.
 This is the neighborhood search implementation that is used in TrixiParticles.jl for
@@ -314,6 +318,9 @@ Use this function to benchmark and profile TrixiParticles.jl kernels.
                          search. This needs to be increased for a larger
                          `search_radius_factor` and can be decreased if the benchmark runs
                          out of memory.
+- `sort_neighbor_lists = true`: Whether to sort the precomputed neighbor lists.
+                         Pass `false` on Metal or with AMDGPU.jl versions that don't support
+                         column-wise sorting.
 
 See [`run_benchmark`](@ref) for a list of additional available keywords.
 
@@ -327,11 +334,13 @@ run_benchmark_precomputed(benchmark_n_body, (10, 10), 3)
 """
 function run_benchmark_precomputed(benchmark, n_points_per_dimension, iterations;
                                    parallelization_backend = PolyesterBackend(),
-                                   max_neighbors = 128, kwargs...)
+                                   max_neighbors = 128, sort_neighbor_lists = true,
+                                   kwargs...)
     grid_nhs = create_full_grid_neighborhood_search(n_points_per_dimension, iterations)
     precomputed_nhs = create_precomputed_neighborhood_search(grid_nhs,
                                                              parallelization_backend;
-                                                             max_neighbors)
+                                                             max_neighbors,
+                                                             sort_neighbor_lists)
     neighborhood_searches = (precomputed_nhs,)
 
     names = ["PrecomputedNeighborhoodSearch";;]
@@ -447,13 +456,14 @@ function refinement_max_corner(n_points_per_dimension, iterations)
 end
 
 function create_precomputed_neighborhood_search(grid_nhs, parallelization_backend;
-                                                max_neighbors = 128)
+                                                max_neighbors = 128,
+                                                sort_neighbor_lists = true)
     NDIMS = ndims(grid_nhs)
     transpose_backend = parallelization_backend isa PointNeighbors.KernelAbstractions.GPU
     return PrecomputedNeighborhoodSearch{NDIMS}(; search_radius = 0.0f0,
                                                 max_neighbors,
                                                 update_neighborhood_search = grid_nhs,
-                                                sort_neighbor_lists = true,
+                                                sort_neighbor_lists,
                                                 transpose_backend)
 end
 

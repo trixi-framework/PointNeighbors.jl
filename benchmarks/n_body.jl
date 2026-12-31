@@ -40,11 +40,16 @@ function benchmark_n_body(neighborhood_search, coordinates_;
                                    parallelization_backend)
         dv .= 0
 
+        # The neighborhood search computes the squared distance first.
+        # Use the squared cutoff as the scale for the tolerance to skip (almost)
+        # coincident points, so that the tolerance is relative to the search radius.
+        search_radius = PointNeighbors.search_radius(neighborhood_search)
+        almostzero = sqrt(eps(search_radius^2))
+
         foreach_point_neighbor(coordinates, coordinates, neighborhood_search;
                                parallelization_backend) do i, j, pos_diff, distance
             # Only consider particles with a distance > 0.
-            # Using `ELTYPE` here doesn't work in a GPU kernel.
-            distance < sqrt(eps(typeof(distance))) && return
+            distance < almostzero && return
 
             dv_ = -G * mass[j] * pos_diff / distance^3
 
