@@ -1,5 +1,6 @@
 using PointNeighbors
 using BenchmarkTools
+using Random
 
 """
     benchmark_n_body(neighborhood_search, coordinates;
@@ -26,7 +27,11 @@ function benchmark_n_body(neighborhood_search, coordinates_;
 
     # Preserve the data type of `coordinates`.
     ELTYPE = eltype(coordinates)
-    mass = 10^10 * (rand!(similar(coordinates, size(coordinates, 2))) .+ 1)
+    # Use the same masses every time to make comparisons fair and reproducible.
+    # Generate them on the CPU, since seeded RNGs are not portable to GPU arrays.
+    rng = Random.Xoshiro(1)
+    mass_cpu = 10^10 * (rand(rng, ELTYPE, size(coordinates, 2)) .+ 1)
+    mass = PointNeighbors.Adapt.adapt(parallelization_backend, mass_cpu)
     G = convert(ELTYPE, 6.6743e-11)
 
     dv = similar(coordinates)
@@ -35,10 +40,16 @@ function benchmark_n_body(neighborhood_search, coordinates_;
                                    parallelization_backend)
         dv .= 0
 
+        # The neighborhood search computes the squared distance first.
+        # Use the squared cutoff as the scale for the tolerance to skip (almost)
+        # coincident points, so that the tolerance is relative to the search radius.
+        search_radius = PointNeighbors.search_radius(neighborhood_search)
+        almostzero = sqrt(eps(search_radius^2))
+
         foreach_point_neighbor(coordinates, coordinates, neighborhood_search;
                                parallelization_backend) do i, j, pos_diff, distance
-            # Only consider particles with a distance > 0
-            distance < sqrt(eps(ELTYPE)) && return
+            # Only consider particles with a distance > 0.
+            distance < almostzero && return
 
             dv_ = -G * mass[j] * pos_diff / distance^3
 
