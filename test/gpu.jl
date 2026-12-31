@@ -188,6 +188,41 @@ end
     @test Array(n_neighbors_gpu) == n_neighbors_expected
 end
 
+@testset verbose=true "SIMD Loop after Moving Back to the CPU" begin
+    ELTYPE = supports_double_precision ? Float64 : Float32
+    search_radius = convert(ELTYPE, 2.5)
+    coords = convert.(ELTYPE, point_cloud((7, 6), search_radius, shuffle = true))
+    n_points = size(coords, 2)
+
+    min_corner = minimum(coords, dims = 2)
+    max_corner = maximum(coords, dims = 2)
+    template = SortingGridNeighborhoodSearch{2}(; min_corner, max_corner, search_radius,
+                                                n_points,
+                                                simd_loop = BlockListSIMDLoop())
+    nhs = CombinedGridNeighborhoodSearch(template, search_radius, (n_points,))
+
+    initialize!(nhs, 1, coords)
+    coords = coords[:, point_permutation(nhs.searches[1])]
+    initialize!(nhs, 1, coords)
+
+    # The buffers of the SIMD loop are removed when the search is moved to the GPU
+    # and must be created again when it is moved back to the CPU.
+    nhs_gpu = Adapt.adapt(parallelization_backend, nhs)
+    nhs_cpu = Adapt.adapt(Array, nhs_gpu)
+
+    n_neighbors = zeros(Int, n_points)
+    foreach_point(coords, coords, grid_nhs_pair(nhs_cpu, 1, 1);
+                  simd = Val(true)) do point, neighbors
+        n_neighbors[point] = mapreduce_neighbor((point, neighbor, pos_diff, distance) -> 1,
+                                                +, neighbors; init = 0)
+    end
+
+    n_neighbors_expected = [count(j -> sum(abs2, coords[:, i] - coords[:, j]) <=
+                                       search_radius^2, axes(coords, 2))
+                            for i in axes(coords, 2)]
+    @test n_neighbors == n_neighbors_expected
+end
+
 # Smoke test for the GPU benchmarks.
 @testset verbose=true "Benchmarks" begin
     include("../benchmarks/benchmarks.jl")
