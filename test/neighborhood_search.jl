@@ -613,29 +613,29 @@
                     foreach_point_(coords, coords, nhs,
                                    parallelization_backend = SerialBackend()) do point,
                                                                                  neighbors
-                        sum = mapreduce_neighbor(+, neighbors;
-                                                 init = 0) do point_, neighbor,
-                                                              pos_diff, distance
+                        neighbor_sum = mapreduce_neighbor(+, neighbors;
+                                                          init = 0) do point_, neighbor,
+                                                                       pos_diff, distance
                             point_ == point || error("incorrect point index")
                             neighbor
                         end
-                        neighbor_sums[point] = sum
+                        neighbor_sums[point] = neighbor_sum
                     end
 
                     @test neighbor_sums == sum.(neighbors_expected)
 
                     # Loop only over a subset of the points to count each point's neighbors.
+                    # Use the default backend here to not only test the `SerialBackend`.
                     points = 2:2:size(coords, 2)
                     neighbor_counts = zeros(Int, size(coords, 2))
-                    foreach_point_(coords, coords, nhs; points,
-                                   parallelization_backend = SerialBackend()) do point,
-                                                                                 neighbors
-                        count = mapreduce_neighbor(+, neighbors;
-                                                   init = 0) do point_, neighbor,
-                                                                pos_diff, distance
+                    foreach_point_(coords, coords, nhs; points) do point, neighbors
+                        neighbor_count = mapreduce_neighbor(+, neighbors;
+                                                            init = 0) do point_, neighbor,
+                                                                         pos_diff, distance
+                            point_ == point || error("incorrect point index")
                             1
                         end
-                        neighbor_counts[point] = count
+                        neighbor_counts[point] = neighbor_count
                     end
 
                     @test neighbor_counts[points] == length.(neighbors_expected[points])
@@ -647,10 +647,10 @@
                         @allocated foreach_point_(coords, coords, nhs,
                                                   parallelization_backend = SerialBackend()) do point,
                                                                                                 neighbors
-                            sum = mapreduce_neighbor((point, neighbor, pos_diff,
-                                                      distance) -> neighbor,
-                                                     +, neighbors; init = 0)
-                            neighbor_sums[point] = sum
+                            neighbor_sum = mapreduce_neighbor((point, neighbor, pos_diff,
+                                                               distance) -> neighbor,
+                                                              +, neighbors; init = 0)
+                            neighbor_sums[point] = neighbor_sum
                         end
                     end
                     # Call the function once to compile it before measuring allocations.
@@ -660,10 +660,56 @@
 
                     # Test that both the safe and the unsafe version check the bounds
                     # of `points` before entering the hot loop (or GPU kernel).
-                    points = 1:(size(coords, 2) + 1)
+                    points_out_of_bounds = 1:(size(coords, 2) + 1)
                     @test_throws BoundsError foreach_point_(coords, coords, nhs;
-                                                            points) do point, neighbors
+                                                            points = points_out_of_bounds) do point,
+                                                                                              neighbors
                         nothing
+                    end
+
+                    # Test that `init` is required.
+                    @test_throws UndefKeywordError foreach_point_(coords, coords, nhs,
+                                                                  parallelization_backend = SerialBackend()) do point,
+                                                                                                                neighbors
+                        mapreduce_neighbor((_...) -> 1, +, neighbors)
+                    end
+
+                    # Test the reduction over empty neighborhoods.
+                    empty_nhs = copy_neighborhood_search(nhs, search_radius,
+                                                         size(coords, 2), 0)
+                    empty_coords = similar(coords, size(coords, 1), 0)
+                    initialize!(empty_nhs, coords, empty_coords)
+
+                    results = ones(Int, size(coords, 2))
+                    foreach_point_(coords, empty_coords, empty_nhs,
+                                   parallelization_backend = SerialBackend()) do point,
+                                                                                 neighbors
+                        f(_...) = error("`f` must not be called for an empty neighborhood")
+                        results[point] = mapreduce_neighbor(f, +, neighbors; init = 0)
+                    end
+                    @test all(iszero, results)
+                end
+
+                # Pass fewer neighbors than the neighborhood search was initialized with.
+                # The last point is its own neighbor, which is now out of bounds.
+                # This must be caught by the safe version, even with `@inbounds`.
+                # Don't test this with the unsafe version, which reads out of bounds here.
+                @testset "`foreach_point` Neighbor Bounds Checks" begin
+                    fewer_coords = coords[:, 1:(end - 1)]
+                    @test_throws BoundsError foreach_point(coords, fewer_coords, nhs,
+                                                           parallelization_backend = SerialBackend()) do point,
+                                                                                                         neighbors
+                        @inbounds mapreduce_neighbor((_...) -> 1, +, neighbors; init = 0)
+                    end
+                end
+
+                # Only the safe version checks that `init` is the identity element of `op`.
+                @testset "`foreach_point` Check `init`" begin
+                    error_str = "`init` must be the identity element of `op`"
+                    @test_throws error_str foreach_point(coords, coords, nhs,
+                                                         parallelization_backend = SerialBackend()) do point,
+                                                                                                       neighbors
+                        mapreduce_neighbor((_...) -> 1, +, neighbors; init = 123)
                     end
                 end
 

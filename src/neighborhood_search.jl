@@ -254,9 +254,12 @@ end
 Loop over all `points` and execute `f(i, neighbors)` for each point `i`, where `neighbors`
 is an object that can be passed to [`mapreduce_neighbor`](@ref) to loop over all neighbors
 of `i` in `neighbor_coords`.
+The type of `neighbors` is an implementation detail, and `neighbors` is only valid
+inside of `f`.
 
-This is a more flexible version of [`foreach_point_neighbor`](@ref), which allows to load
-data of point `i` once and to write the result of the neighbor loop once per point:
+This is a more flexible version of [`foreach_point_neighbor`](@ref), which allows loading
+the data of point `i` only once and writing the result of the neighbor loop only once
+per point:
 ```jldoctest; output = false, setup = :(system_coords = neighbor_coords = rand(2, 10); data = rand(10); result = zeros(10); nhs = GridNeighborhoodSearch{2}(search_radius = 0.1, n_points = 10); initialize!(nhs, system_coords, neighbor_coords))
 foreach_point(system_coords, neighbor_coords, nhs) do i, neighbors
     data_i = data[i]
@@ -294,6 +297,8 @@ See also [`foreach_point_unsafe`](@ref), [`initialize!`](@ref), [`update!`](@ref
 function foreach_point(f::T, system_coords, neighbor_coords, neighborhood_search;
                        parallelization_backend::ParallelizationBackend = default_backend(system_coords),
                        points = axes(system_coords, 2)) where {T}
+    # See the comment in `foreach_point_neighbor` for why `f::T` is needed.
+
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
@@ -322,6 +327,8 @@ See [`foreach_neighbor_unsafe`](@ref) for more details on which bounds checks ar
 function foreach_point_unsafe(f::T, system_coords, neighbor_coords, neighborhood_search;
                               parallelization_backend::ParallelizationBackend = default_backend(system_coords),
                               points = axes(system_coords, 2)) where {T}
+    # See the comment in `foreach_point_neighbor` for why `f::T` is needed.
+
     # Explicit bounds check before the hot loop (or GPU kernel).
     @boundscheck checkbounds(system_coords, ndims(neighborhood_search), points)
 
@@ -329,7 +336,8 @@ function foreach_point_unsafe(f::T, system_coords, neighbor_coords, neighborhood
                         parallelization_backend, points, Val(false))
 end
 
-# The neighbors of a single point, as passed to the function `f` in `foreach_point`.
+# Handle to query the neighbors of a single point, as passed to the function `f`
+# in `foreach_point`. This does not store the neighbors, so it is only valid inside of `f`.
 # `SAFE` determines whether the neighbor loop in `mapreduce_neighbor` performs bounds checks.
 struct NeighborsOfPoint{SAFE, NC, NHS, P, PC}
     neighbor_coords     :: NC
@@ -345,8 +353,12 @@ struct NeighborsOfPoint{SAFE, NC, NHS, P, PC}
     end
 end
 
-# Generic version, which loops over all points and calls the regular neighbor loop.
-# Neighborhood searches can specialize this function.
+# Generic version, which loops over all points and calls `f(point, neighbors)`.
+# Neighborhood searches can specialize this function. Specializations must call
+# `f(point, neighbors)` exactly once for each point in `points`, with an object `neighbors`
+# that supports `mapreduce_neighbor(f, op, neighbors; init)`.
+# If `SAFE` is `true`, all accesses except for the coordinates of `points` (which have
+# already been bounds checked) must be bounds checked.
 @inline function foreach_point_inner(f, system_coords, neighbor_coords,
                                      neighborhood_search, parallelization_backend,
                                      points, ::Val{SAFE}) where {SAFE}
@@ -370,18 +382,22 @@ Apply `f(i, j, pos_diff, d)` to every neighbor `j` of point `i` and reduce the r
 the binary operator `op`, analogous to `mapreduce(f, op, collection)`, where
 `pos_diff` is the vector from neighbor to point and `d` is the distance.
 `neighbors` is the object passed to the function in [`foreach_point`](@ref)
-or [`foreach_point_unsafe`](@ref).
+or [`foreach_point_unsafe`](@ref) and must not be used outside of this function.
+The neighbors are always determined with the search radius of the neighborhood search.
 
-The keyword argument `init` is required. It provides the starting value for
-the reduction. Choose `init` so that combining it with the first mapped neighbor value
-using `op` gives the desired result, typically the identity element of `op`.
+The keyword argument `init` is required and must be the identity element of `op`,
+since it might be used multiple times in the reduction.
 
-This function skips bounds checks if `neighbors` was provided by
-[`foreach_point_unsafe`](@ref) instead of [`foreach_point`](@ref).
+This function checks that `op(init, init) == init` and performs bounds checks, even when
+called with `@inbounds`, if `neighbors` was provided by [`foreach_point`](@ref).
+It skips the check of `init` and **all** bounds checks if `neighbors` was provided by
+[`foreach_point_unsafe`](@ref).
 See [`foreach_neighbor_unsafe`](@ref) for more details on which bounds checks are skipped.
 """
 @inline function mapreduce_neighbor(f, op, neighbors::NeighborsOfPoint{true}; init)
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
+
+    check_init(op, init)
 
     # No `@inbounds` here, so all bounds checks in the neighbor loop are performed.
     mapreduce_neighbor_inner(f, op, neighbor_coords, neighborhood_search, point,
@@ -394,6 +410,16 @@ end
     @inbounds mapreduce_neighbor_inner(f, op, neighbor_coords, neighborhood_search, point,
                                        point_coords, search_radius(neighborhood_search),
                                        init)
+end
+
+# Check that using `init` multiple times in the reduction (for example, once per SIMD lane)
+# gives the same result as using it only once.
+@inline function check_init(op, init)
+    if !(op(init, init) == init)
+        # Note that we cannot interpolate values into the error message or concatenate
+        # strings because this might be called from within a GPU kernel.
+        error("`init` must be the identity element of `op`")
+    end
 end
 
 """
