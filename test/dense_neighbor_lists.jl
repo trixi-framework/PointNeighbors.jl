@@ -72,9 +72,8 @@
         end
     end
 
-    # The filter loads blocks of 16 `Float64` or 8 `Float32` coordinates, which are shifted
-    # to the left at the end of the array. For fewer neighbor points than such a block,
-    # the dense lists are not used.
+    # The filter loads blocks of 16 coordinates, which are shifted to the left at the end of
+    # the array. For fewer neighbor points than such a block, the dense lists are not used.
     @testset "$n_neighbors Neighbor Points, $T, $layout" for n_neighbors in (5, 8, 12, 16,
                                                               17, 40),
                                                              T in (Float64, Float32),
@@ -104,7 +103,7 @@
         is_dense = neighbor_sums(coords_sorted..., values_matrix, values, pair, Val(true))
 
         @test sum(result[3] for result in results) > 0
-        @test all(is_dense) == (n_neighbors >= (T == Float64 ? 16 : 8))
+        @test all(is_dense) == (n_neighbors >= 16)
         @test any(is_dense) == all(is_dense)
         @test isapprox([result[1] for result in results],
                        [result[1] for result in results_expected], rtol = sqrt(eps(T)))

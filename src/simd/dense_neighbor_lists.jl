@@ -33,13 +33,11 @@ end
     return DenseSIMDLoop{block_size(simd_loop)}()
 end
 
-# The block size of the filter (see `find_neighbor_lists_cells!`) for coordinates of type `T`.
-# The filter writes 32-bit indices, so this is the number of indices that are as large as
-# `BLOCK_SIZE` values of type `T`. With the default `BLOCK_SIZE = 8` and `Float64`,
-# these are 16 indices, which fill one AVX-512 register.
-@inline function filter_block_size(::Type{T}, ::Val{BLOCK_SIZE}) where {T, BLOCK_SIZE}
-    return BLOCK_SIZE * sizeof(T) ÷ sizeof(Int32)
-end
+# The block size of the filter (see `find_neighbor_lists_cells!`).
+# The filter writes 32-bit indices, and 16 of these fill one AVX-512 register.
+# This doesn't depend on the `BLOCK_SIZE` of the neighbor loop, since the lists contain
+# single points and not blocks of points.
+const FILTER_BLOCK_SIZE = 16
 
 # Scratch arrays of one task for the dense neighbor lists of one block of system points.
 # They are stored in the `BlockListBuffers`.
@@ -61,9 +59,9 @@ struct DenseNeighborLists
 end
 
 # Make sure that there are lists for each task that are large enough for
-# `max_points_neighbor_cell` points per neighbor cell and blocks of `n_lanes` system points.
+# `max_points_neighbor_cell` points per neighbor cell.
 function resize_dense_lists!(dense_lists, max_points_neighbor_cell, ndims, n_tasks,
-                             n_lanes, ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+                             ::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
     # A list can contain all points of the `3^ndims` neighbor cells, and one more block
     # is written after the last neighbor to pad the list.
     n_rows_min = 3^ndims * max_points_neighbor_cell + BLOCK_SIZE
@@ -72,11 +70,10 @@ function resize_dense_lists!(dense_lists, max_points_neighbor_cell, ndims, n_tas
     n_rows = 16 * cld(n_rows_min, 16)
 
     # All tasks have lists of the same size, so it is enough to check the first one.
-    if length(dense_lists) < n_tasks || size(first(dense_lists).lists, 1) < n_rows ||
-       size(first(dense_lists).lists, 2) < n_lanes
+    if length(dense_lists) < n_tasks || size(first(dense_lists).lists, 1) < n_rows
         resize!(dense_lists, n_tasks)
         for i in eachindex(dense_lists)
-            dense_lists[i] = DenseNeighborLists(n_rows, n_lanes)
+            dense_lists[i] = DenseNeighborLists(n_rows, FILTER_BLOCK_SIZE)
         end
     end
 
@@ -115,7 +112,7 @@ end
                                      ::DenseSIMDLoop{BLOCK_SIZE}) where {BLOCK_SIZE}
     # The filter loads the coordinates of `N` consecutive neighbor points at once.
     # Fall back to the block-list SIMD loop for fewer than `N` neighbor points.
-    N = filter_block_size(eltype(neighbor_coords), Val(BLOCK_SIZE))
+    N = FILTER_BLOCK_SIZE
     if size(neighbor_coords, 2) < N
         return foreach_point_inner(f, system_coords, neighbor_coords, neighborhood_search,
                                    parallelization_backend, points, safe,
@@ -165,16 +162,15 @@ function foreach_point_dense_inner(f::T, system_coords, neighbor_coords,
     # With these checks, we can skip all bounds checks for loading coordinates.
     # The filter loads at least `N` neighbor points.
     checkbounds(system_coords, NDIMS, Base.OneTo(n_system_points))
-    N = filter_block_size(eltype(neighbor_coords), val_block_size)
+    N = FILTER_BLOCK_SIZE
     checkbounds(neighbor_coords, NDIMS, Base.OneTo(max(n_neighbor_points, N)))
 
     radius2_filter = filter_radius2(neighbor_search, eltype(neighbor_coords))
 
-    n_lanes = filter_block_size(eltype(neighbor_coords), val_block_size)
     n_tasks_ = n_tasks(parallelization_backend)
     dense_lists = resize_dense_lists!(buffers.dense_lists,
                                       max_points_in_cells(neighbor_cells), NDIMS, n_tasks_,
-                                      n_lanes, val_block_size)
+                                      val_block_size)
     # Initialize the number of computed points of each task to zero.
     n_points_task = fill!(resize!(buffers.n_points_task, n_tasks_), 0)
 
@@ -219,7 +215,7 @@ end
                                                                                       BLOCK_SIZE}
     system_cells = system_search.cell_list.cells
     NDIMS = ndims(neighbor_search)
-    N = filter_block_size(eltype(neighbor_coords), val_block_size)
+    N = FILTER_BLOCK_SIZE
     n_points_computed = 0
 
     for cell in cell_range
@@ -272,18 +268,17 @@ end
 
 # Write the dense lists of the block of `n_points_block` points starting at `first_point`.
 # All points of the rows of three neighbor cells are cut into candidate blocks
-# of `N` points (see `filter_block_size`). Every comparison checks one point of the system
+# of `N` points (see `FILTER_BLOCK_SIZE`). Every comparison checks one point of the system
 # block against all points of a candidate block, and its mask appends the candidates right
 # away to the list of this point with a compress store (see `filter_radius2` for the
 # rounding errors).
 @inline function find_neighbor_lists_cells!(lists, system_coords, neighbor_coords,
                                             first_point, n_points_block, row_ranges,
-                                            radius2_filter::T, ::Val{NDIMS},
-                                            val_block_size::Val{BLOCK_SIZE}) where {T,
-                                                                                    NDIMS,
+                                            radius2_filter, ::Val{NDIMS},
+                                            val_block_size::Val{BLOCK_SIZE}) where {NDIMS,
                                                                                     BLOCK_SIZE}
     (; counts) = lists
-    N = filter_block_size(T, val_block_size)
+    N = FILTER_BLOCK_SIZE
 
     # This is >= 1 because `size(neighbor_coords, 2) < N` is checked in `foreach_point_inner`.
     last_load_point = size(neighbor_coords, 2) - N + 1

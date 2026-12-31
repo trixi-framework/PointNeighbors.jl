@@ -153,8 +153,8 @@ With fewer neighbor points than a block of the filter, it falls back to
 # Keywords
 - `block_size = 8`: The number of neighbors of a dense list that are computed at once,
                     which is the number of SIMD lanes of the values passed to the function
-                    of [`mapreduce_neighbor`](@ref). The filter uses blocks of twice as
-                    many points for `Float64` coordinates.
+                    of [`mapreduce_neighbor`](@ref). The filter always uses blocks of
+                    16 points.
 
 See also [`AbstractSIMDLoop`](@ref).
 """
