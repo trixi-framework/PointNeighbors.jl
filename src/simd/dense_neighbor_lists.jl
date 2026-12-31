@@ -84,7 +84,8 @@ function resize_dense_lists!(dense_lists, max_points_neighbor_cell, ndims, n_tas
 end
 
 # The neighbors of a single point, which are stored as a dense list.
-struct DenseNeighborsOfPoint{BLOCK_SIZE, NC, NHS, P, PC}
+# `SAFE` determines whether `mapreduce_neighbor` checks `init`.
+struct DenseNeighborsOfPoint{SAFE, BLOCK_SIZE, NC, NHS, P, PC}
     # Generic NHS fields.
     neighbor_coords     :: NC
     neighborhood_search :: NHS
@@ -95,10 +96,10 @@ struct DenseNeighborsOfPoint{BLOCK_SIZE, NC, NHS, P, PC}
     # The lane of this point in its block.
     lane::Int
 
-    function DenseNeighborsOfPoint{BLOCK_SIZE}(neighbor_coords, neighborhood_search, point,
-                                               point_coords, lists,
-                                               lane) where {BLOCK_SIZE}
-        return new{BLOCK_SIZE, typeof(neighbor_coords), typeof(neighborhood_search),
+    function DenseNeighborsOfPoint{SAFE, BLOCK_SIZE}(neighbor_coords, neighborhood_search,
+                                                     point, point_coords, lists,
+                                                     lane) where {SAFE, BLOCK_SIZE}
+        return new{SAFE, BLOCK_SIZE, typeof(neighbor_coords), typeof(neighborhood_search),
                    typeof(point), typeof(point_coords)}(neighbor_coords,
                                                         neighborhood_search, point,
                                                         point_coords, lists, lane)
@@ -212,8 +213,10 @@ end
 # Returns the number of points for which `f` has been called.
 @inline function foreach_point_in_cells_dense(f, system_coords, neighbor_coords,
                                               system_search, neighbor_search, cell_range,
-                                              lists, radius2_filter, point_mask, safe,
-                                              val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+                                              lists, radius2_filter, point_mask,
+                                              safe::Val{SAFE},
+                                              val_block_size::Val{BLOCK_SIZE}) where {SAFE,
+                                                                                      BLOCK_SIZE}
     system_cells = system_search.cell_list.cells
     NDIMS = ndims(neighbor_search)
     N = filter_block_size(eltype(neighbor_coords), val_block_size)
@@ -255,9 +258,10 @@ end
                 # `point` has been bounds checked in `foreach_point_dense_inner`.
                 point_coords = @inbounds extract_svector(system_coords, Val(NDIMS), point)
 
-                neighbors = DenseNeighborsOfPoint{BLOCK_SIZE}(neighbor_coords,
-                                                              neighbor_search, point,
-                                                              point_coords, lists, lane)
+                neighbors = DenseNeighborsOfPoint{SAFE, BLOCK_SIZE}(neighbor_coords,
+                                                                    neighbor_search, point,
+                                                                    point_coords, lists,
+                                                                    lane)
                 @inline f(point, neighbors)
             end
         end
@@ -371,9 +375,12 @@ end
 end
 
 # `position_difference` and `process_block` are defined in `nhs_grid_simd_naive.jl`.
-@inline function mapreduce_neighbor(f, op, neighbors::DenseNeighborsOfPoint{BLOCK_SIZE};
-                                    init) where {BLOCK_SIZE}
+@inline function mapreduce_neighbor(f, op,
+                                    neighbors::DenseNeighborsOfPoint{SAFE, BLOCK_SIZE};
+                                    init) where {SAFE, BLOCK_SIZE}
     (; neighbor_coords, neighborhood_search, point, point_coords, lists, lane) = neighbors
+
+    SAFE && check_init(op, init)
 
     search_radius2 = search_radius(neighborhood_search)^2
     n_neighbors = @inbounds lists.counts[1, lane]
