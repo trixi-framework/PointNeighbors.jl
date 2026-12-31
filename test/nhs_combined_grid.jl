@@ -479,7 +479,8 @@ end;
     end
 
     # `init` is used once per SIMD lane, so it must be the identity element of `op`.
-    @testset "Check `init`, $simd_loop" for simd_loop in (NaiveSIMDLoop(),)
+    @testset "Check `init`, $simd_loop" for simd_loop in (NaiveSIMDLoop(),
+                                             BlockListSIMDLoop())
         nhs_ = sorting_nhs(coords, search_radius; simd_loop)
         system_coords, _ = sorted_coords(nhs_, coords, 1)
         neighbor_coords, _ = sorted_coords(nhs_, coords, 2)

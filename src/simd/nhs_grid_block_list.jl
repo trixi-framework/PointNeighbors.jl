@@ -111,7 +111,8 @@ function resize_filters!(filters, max_points_neighbor_cell, ndims, n_tasks,
 end
 
 # The neighbors of a single point.
-struct NeighborBlocksOfPoint{BLOCK_SIZE, NC, NHS, P, PC}
+# `SAFE` determines whether `mapreduce_neighbor` checks `init`.
+struct NeighborBlocksOfPoint{SAFE, BLOCK_SIZE, NC, NHS, P, PC}
     # Generic NHS fields.
     neighbor_coords     :: NC
     neighborhood_search :: NHS
@@ -122,10 +123,10 @@ struct NeighborBlocksOfPoint{BLOCK_SIZE, NC, NHS, P, PC}
     # The lane of this point in its block.
     lane::Int
 
-    function NeighborBlocksOfPoint{BLOCK_SIZE}(neighbor_coords, neighborhood_search, point,
-                                               point_coords, filter,
-                                               lane) where {BLOCK_SIZE}
-        return new{BLOCK_SIZE, typeof(neighbor_coords), typeof(neighborhood_search),
+    function NeighborBlocksOfPoint{SAFE, BLOCK_SIZE}(neighbor_coords, neighborhood_search,
+                                                     point, point_coords, filter,
+                                                     lane) where {SAFE, BLOCK_SIZE}
+        return new{SAFE, BLOCK_SIZE, typeof(neighbor_coords), typeof(neighborhood_search),
                    typeof(point), typeof(point_coords)}(neighbor_coords,
                                                         neighborhood_search, point,
                                                         point_coords, filter, lane)
@@ -285,8 +286,9 @@ end
 # Returns the number of points for which `f` has been called.
 @inline function foreach_point_in_cells(f, system_coords, neighbor_coords, system_search,
                                         neighbor_search, cell_range, filter, point_mask,
-                                        safe,
-                                        val_block_size::Val{BLOCK_SIZE}) where {BLOCK_SIZE}
+                                        safe::Val{SAFE},
+                                        val_block_size::Val{BLOCK_SIZE}) where {SAFE,
+                                                                                BLOCK_SIZE}
     system_cells = system_search.cell_list.cells
     NDIMS = ndims(neighbor_search)
     n_points_computed = 0
@@ -326,9 +328,10 @@ end
                 # `point` has been bounds checked in `foreach_point_block_list_inner`.
                 point_coords = @inbounds extract_svector(system_coords, Val(NDIMS), point)
 
-                neighbors = NeighborBlocksOfPoint{BLOCK_SIZE}(neighbor_coords,
-                                                              neighbor_search, point,
-                                                              point_coords, filter, lane)
+                neighbors = NeighborBlocksOfPoint{SAFE, BLOCK_SIZE}(neighbor_coords,
+                                                                    neighbor_search, point,
+                                                                    point_coords, filter,
+                                                                    lane)
                 @inline f(point, neighbors)
             end
         end
@@ -481,10 +484,12 @@ end
 end
 
 @inline function mapreduce_neighbor(f, op,
-                                    neighbors::NeighborBlocksOfPoint{BLOCK_SIZE};
-                                    init) where {BLOCK_SIZE}
+                                    neighbors::NeighborBlocksOfPoint{SAFE, BLOCK_SIZE};
+                                    init) where {SAFE, BLOCK_SIZE}
     (; neighbor_coords, filter, lane) = neighbors
     (; neighbor_blocks, n_neighbor_blocks) = filter
+
+    SAFE && check_init(op, init)
 
     # Partial blocks are computed as full blocks with dummy neighbors whose results
     # are discarded. For a partial block at the end of the neighbor points, this would
@@ -510,8 +515,9 @@ end
 # `first_point` at once with SIMD instructions.
 # `position_difference` and `process_block` are defined in `nhs_grid_simd_naive.jl`.
 @inline function mapreduce_block(f, op, result,
-                                 neighbors::NeighborBlocksOfPoint{BLOCK_SIZE}, first_point,
-                                 n_points, last_first_point) where {BLOCK_SIZE}
+                                 neighbors::NeighborBlocksOfPoint{<:Any, BLOCK_SIZE},
+                                 first_point, n_points,
+                                 last_first_point) where {BLOCK_SIZE}
     (; neighbor_coords, neighborhood_search, point, point_coords) = neighbors
     search_radius2 = search_radius(neighborhood_search)^2
 
