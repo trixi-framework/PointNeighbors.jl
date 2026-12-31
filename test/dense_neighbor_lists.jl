@@ -113,6 +113,33 @@
               [result[3] for result in results_expected]
     end
 
+    @testset "Compress-Store" begin
+        # Block size 16 has a special implementation with AVX-512.
+        @testset "$N Lanes" for N in (8, 16)
+            # The SIMD vector ⟨10, 11, 12, …⟩.
+            x = PointNeighbors.Vec(ntuple(i -> Int32(10 + i), N))
+
+            # Trivial false and true masks, odd lanes, and a mask that selects
+            # the second, third, and last lane.
+            for mask in (ntuple(_ -> false, N), ntuple(_ -> true, N), ntuple(isodd, N),
+                 ntuple(i -> i in (2, 3, N), N))
+                # The list starts with zeros and has enough space for all lanes of `x`.
+                list = zeros(Int32, 20 + N)
+                PointNeighbors.vstorec_overwrite(x, list, 4, PointNeighbors.Vec(mask))
+
+                # The values to be compressed and stored.
+                selected = [10 + i for i in 1:N if mask[i]]
+
+                # We start writing at index 4, so the first three values are unchanged.
+                @test list[1:3] == zeros(3)
+                @test list[4:(3 + length(selected))] == selected
+
+                # Nothing is written after the last lane.
+                @test list[(4 + N):end] == zeros(17)
+            end
+        end
+    end
+
     # The dense lists are only used with `AutoSIMDLoop()` and `DenseSIMDLoop()`.
     simd_loops = (AutoSIMDLoop(), DenseSIMDLoop(), DenseSIMDLoop(block_size = 4),
                   DenseSIMDLoop(block_size = 16), BlockListSIMDLoop(), NoSIMDLoop())
