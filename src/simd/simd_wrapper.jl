@@ -377,15 +377,15 @@ end
     return GC.@preserve A unsafe_gather_simdreal(ptr, Int(stride(A, 2)), neighbor)
 end
 
-# Columns are loaded with a SIMD load, so they must be contiguous in memory.
-# Note: we could also gather in the strided case, but this is currently not needed.
 @propagate_inbounds function Base.getindex(A::DenseMatrix{<:SIMDScalar},
                                            neighbor::SIMDIndex, j::Int)
-    @boundscheck begin
-        checkbounds(A, neighbor, j)
-        stride(A, 1) == 1 || throw(ArgumentError("columns must be contiguous in memory"))
-    end
+    @boundscheck checkbounds(A, neighbor, j)
     ptr = pointer(A) + sizeof(eltype(A)) * stride(A, 2) * (j - 1)
+
+    # Columns of `PtrArray`s can have a stride.
+    if stride(A, 1) != 1
+        return GC.@preserve A unsafe_gather_simdreal(ptr, Int(stride(A, 1)), neighbor)
+    end
 
     return GC.@preserve A unsafe_load_simdreal(ptr, neighbor)
 end

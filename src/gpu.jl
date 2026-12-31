@@ -12,6 +12,18 @@ Adapt.@adapt_structure DynamicVectorOfVectors
 Adapt.@adapt_structure GridNeighborhoodSearch
 Adapt.@adapt_structure GridNHSPair
 
+# Replaces the `BlockListBuffers` on the GPU. The buffers of the block-list SIMD loop
+# are only used on CPUs and cannot be passed to GPU kernels.
+struct NoBuffers end
+
+Adapt.adapt_structure(to, ::BlockListBuffers) = NoBuffers()
+
+# Create new (empty) buffers when the neighborhood search is moved (back) to the CPU.
+# When it is already on the CPU, this makes sure that the adapted neighborhood search
+# does not share its buffers with the original one.
+Adapt.adapt_structure(::Type{<:Array}, ::BlockListBuffers) = BlockListBuffers()
+Adapt.adapt_structure(::Type{<:Array}, ::NoBuffers) = BlockListBuffers()
+
 # `values` is either `nothing` or a reference to `permutation`.
 # Adapting both fields separately would create two copies, so that `values` would
 # not be a reference of `permutation` anymore.

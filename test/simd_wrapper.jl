@@ -1,3 +1,16 @@
+# A `DenseMatrix` of every `step`-th row of `parent`, so its columns are not contiguous
+# in memory, like the columns of a strided `PtrArray` of StrideArraysCore.jl.
+struct StridedColumns{T} <: DenseMatrix{T}
+    parent :: Matrix{T}
+    step   :: Int
+end
+
+Base.size(A::StridedColumns) = (cld(size(A.parent, 1), A.step), size(A.parent, 2))
+Base.getindex(A::StridedColumns, i::Int, j::Int) = A.parent[(i - 1) * A.step + 1, j]
+Base.strides(A::StridedColumns) = (A.step, size(A.parent, 1))
+Base.unsafe_convert(::Type{Ptr{T}}, A::StridedColumns{T}) where {T} = pointer(A.parent)
+Base.elsize(::Type{StridedColumns{T}}) where {T} = sizeof(T)
+
 @testset verbose=true "SIMDReal" begin
     # "Import" the not-exported types to avoid typing `PointNeighbors.` everywhere.
     (; SIMDReal, SIMDBool, SIMDRange, Vec) = PointNeighbors
@@ -146,6 +159,18 @@
         # like a `PermutedDimsArray` of a `view` of a matrix.
         B_strided = PermutedDimsArray(view(B', 1:2:12, :), (2, 1))
         @test_throws ArgumentError B_strided[2, neighbor]
+
+        # Columns of a `DenseMatrix` that are not contiguous are gathered,
+        # also when bounds checks are disabled.
+        B_columns = StridedColumns(collect(B'), 2)
+        B_columns_soa = PermutedDimsArray(B_columns, (2, 1))
+        strided_range = 2 .* (1:4) .- 1
+        load_inbounds(A, i, j) = @inbounds A[i, j]
+        @test values(B_columns[SIMDRange{4}(1), 2]) === Tuple(B[2, strided_range])
+        @test values(B_columns_soa[2, SIMDRange{4}(1)]) === Tuple(B[2, strided_range])
+        @test values(load_inbounds(B_columns_soa, 2, SIMDRange{4}(1))) ===
+              Tuple(B[2, strided_range])
+        @test_throws BoundsError B_columns[SIMDRange{4}(4), 2]
 
         C = reshape(collect(1.0:60.0), 3, 2, 10)
         @test values(C[2, 2, neighbor]) === Tuple(C[2, 2, neighbor_range])

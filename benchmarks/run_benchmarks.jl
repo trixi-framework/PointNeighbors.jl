@@ -310,8 +310,9 @@ See [`run_benchmark_full_grid`](@ref).
 # Keywords
 - `simd_loops = (AutoSIMDLoop(),)`: Benchmark one neighborhood search for each of these
                             SIMD loops (see [`AbstractSIMDLoop`](@ref)).
-                            For example, pass `(NoSIMDLoop(), NaiveSIMDLoop())` to compare
-                            the regular neighbor loop with the naive SIMD loop.
+                            For example, pass
+                            `(NoSIMDLoop(), NaiveSIMDLoop(), BlockListSIMDLoop())` to compare
+                            the regular neighbor loop with the SIMD loops.
 
 See [`run_benchmark`](@ref) for a list of additional available keywords.
 
@@ -322,7 +323,7 @@ include(joinpath(pkgdir(PointNeighbors), "benchmarks", "benchmarks.jl"));
 
 run_benchmark_sorting_grid(benchmark_wcsph_rhs, (10, 10), 3)
 run_benchmark_sorting_grid(benchmark_wcsph_rhs, (10, 10), 3,
-                           simd_loops = (NoSIMDLoop(), NaiveSIMDLoop()))
+                           simd_loops = (NoSIMDLoop(), NaiveSIMDLoop(), BlockListSIMDLoop()))
 ```
 """
 function run_benchmark_sorting_grid(benchmark, n_points_per_dimension, iterations;
