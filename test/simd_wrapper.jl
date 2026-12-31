@@ -183,6 +183,17 @@ Base.elsize(::Type{StridedColumns{T}}) where {T} = sizeof(T)
         @test values(UInt64.(B')[neighbor, 2]) === Tuple(UInt64.(B[2, neighbor_range]))
         @test Int32.(B)[2, neighbor] isa SIMDReal{4, Int32}
 
+        # Arbitrary neighbors.
+        indices = (7, 2, 10, 3)
+        neighbors = PointNeighbors.SIMDInt(Vec{4, Int32}(indices))
+        @test repr(neighbors) === "SIMDInt(7, 2, 10, 3)"
+        for T in (Float32, Float64, Int32, Int64, UInt32, UInt64)
+            @test values(T.(A)[neighbors]) === Tuple(T.(A[collect(indices)]))
+            @test values(T.(B)[2, neighbors]) === Tuple(T.(B[2, collect(indices)]))
+            @test values(T.(B')[neighbors, 2]) === Tuple(T.(B[2, collect(indices)]))
+        end
+        @test_throws BoundsError A[PointNeighbors.SIMDInt(Vec{4, Int32}((1, 2, 11, 3)))]
+
         # Views of rows.
         @test values(view(B, 2:3, :)[2, neighbor]) === Tuple(B[3, neighbor_range])
         @test values(view(B, 3, :)[neighbor]) === Tuple(B[3, neighbor_range])

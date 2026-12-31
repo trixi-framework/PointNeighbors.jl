@@ -403,11 +403,6 @@ end;
         results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
                                                   search_radius)
 
-        # The SIMD loads of a block need at least as many neighbor points as the block size
-        # of 8 (of the default `AutoSIMDLoop`). For fewer neighbor points
-        # (in the third point set), the regular loop is used.
-        is_simd = size(neighbor_coords, 2) >= 8
-
         @testset "$layout, $(nameof(foreach_point_)), $(nameof(typeof(backend))), simd = $simd" for layout in
                                                                                                     ("AoS",
                                                                                                      "SoA"),
@@ -426,28 +421,33 @@ end;
             results,
             is_blocked = neighbor_sums(foreach_point_, layout_(system_coords),
                                        layout_(neighbor_coords), pair, backend, simd)
+            # The regular loop is used for fewer neighbor points than a SIMD block
+            # (in the third point set).
+            is_simd = size(neighbor_coords, 2) >= 8
             @test all(is_blocked) == (simd isa Val{true} && is_simd)
             test_results(results, results_expected)
         end
     end
 
     # The loops that are used with `simd = Val(true)` for each `simd_loop`.
-    # `AutoSIMDLoop` selects the block-list SIMD loop with the same block size.
+    # `AutoSIMDLoop` selects the `DenseSIMDLoop` with the same block size.
     # Block size 4 is cut differently into blocks and remaining points.
-    loops = (AutoSIMDLoop() => BlockListSIMDLoop(),
-             AutoSIMDLoop(block_size = 4) => BlockListSIMDLoop(block_size = 4),
+    loops = (AutoSIMDLoop() => DenseSIMDLoop(),
+             AutoSIMDLoop(block_size = 4) => DenseSIMDLoop(block_size = 4),
              NaiveSIMDLoop() => NaiveSIMDLoop(),
              NaiveSIMDLoop(block_size = 4) => NaiveSIMDLoop(block_size = 4),
              BlockListSIMDLoop() => BlockListSIMDLoop(),
              BlockListSIMDLoop(block_size = 4) => BlockListSIMDLoop(block_size = 4),
+             DenseSIMDLoop() => DenseSIMDLoop(),
+             DenseSIMDLoop(block_size = 4) => DenseSIMDLoop(block_size = 4),
              NoSIMDLoop() => NoSIMDLoop())
 
     # Whether the loop computes the neighbors in a point set with `n` points
     # with SIMD instructions.
+    # The SIMD loads of a block need at least as many neighbor points as the block size.
+    # For fewer neighbor points, the regular loop is used.
     uses_simd(::NoSIMDLoop, n) = false
-    function uses_simd(loop::Union{NaiveSIMDLoop, BlockListSIMDLoop}, n)
-        return n >= PointNeighbors.block_size(loop)
-    end
+    uses_simd(loop, n) = n >= PointNeighbors.block_size(loop)
 
     @testset "SIMD Loop $(typeof(simd_loop))" for (simd_loop, loop) in loops
         nhs_ = sorting_nhs(coords, search_radius; simd_loop)
@@ -468,8 +468,9 @@ end;
                                                       search_radius)
             @testset "simd = $simd" for simd in (Val(false), Val(true))
                 results,
-                is_blocked = neighbor_sums(foreach_point, system_coords, neighbor_coords,
-                                           pair, PolyesterBackend(), simd)
+                is_blocked = neighbor_sums(foreach_point, soa(system_coords),
+                                           soa(neighbor_coords), pair,
+                                           PolyesterBackend(), simd)
                 is_simd = simd isa Val{true} && uses_simd(loop, size(neighbor_coords, 2))
                 @test all(is_blocked) == is_simd
                 @test any(is_blocked) == is_simd
@@ -480,7 +481,8 @@ end;
 
     # `init` is used once per SIMD lane, so it must be the identity element of `op`.
     @testset "Check `init`, $simd_loop" for simd_loop in (NaiveSIMDLoop(),
-                                             BlockListSIMDLoop())
+                                             BlockListSIMDLoop(),
+                                             DenseSIMDLoop())
         nhs_ = sorting_nhs(coords, search_radius; simd_loop)
         system_coords, _ = sorted_coords(nhs_, coords, 1)
         neighbor_coords, _ = sorted_coords(nhs_, coords, 2)
@@ -507,7 +509,7 @@ end;
 
     @testset "SIMD Loop Block Size" begin
         @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop,
-                                  BlockListSIMDLoop)
+                                  BlockListSIMDLoop, DenseSIMDLoop)
             @test SIMDLoop() === SIMDLoop{8}()
             @test SIMDLoop(block_size = 16) === SIMDLoop{16}()
             @test PointNeighbors.block_size(SIMDLoop(block_size = 4)) == 4
@@ -521,7 +523,8 @@ end;
 
     @testset "Unsupported SIMD Loops" begin
         @testset "$(nameof(typeof(simd_loop)))" for simd_loop in (NaiveSIMDLoop(),
-                                                     BlockListSIMDLoop())
+                                                     BlockListSIMDLoop(),
+                                                     DenseSIMDLoop())
             message = "`$(nameof(typeof(simd_loop)))()` requires a " *
                       "`SortingGridNeighborhoodSearch`"
             @test_throws message GridNeighborhoodSearch{3}(; simd_loop)
@@ -744,9 +747,11 @@ end;
 
         results_expected = neighbor_sums_expected(system_coords, system_coords,
                                                   search_radius_)
-        results,
-        is_blocked = neighbor_sums(foreach_point, system_coords, system_coords, pair,
-                                   PolyesterBackend(), Val(true))
+        # With the SoA layout, the filter of the dense lists uses SIMD loads.
+        system_coords = soa(system_coords)
+        (results,
+         is_blocked) = neighbor_sums(foreach_point, system_coords, system_coords, pair,
+                                     PolyesterBackend(), Val(true))
         @test all(is_blocked)
         test_results(results, results_expected)
 
