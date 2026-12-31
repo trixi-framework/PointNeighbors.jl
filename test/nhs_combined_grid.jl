@@ -465,6 +465,32 @@ end;
         end
     end
 
+    # `init` is used once per SIMD lane, so it must be the identity element of `op`.
+    @testset "Check `init`, $simd_loop" for simd_loop in (NaiveSIMDLoop(),)
+        nhs_ = sorting_nhs(coords, search_radius; simd_loop)
+        system_coords, _ = sorted_coords(nhs_, coords, 1)
+        neighbor_coords, _ = sorted_coords(nhs_, coords, 2)
+        pair = grid_nhs_pair(nhs_, 1, 2)
+        parallelization_backend = SerialBackend()
+        @test PointNeighbors.select_simd_loop(Val(true), pair,
+                                              parallelization_backend) === simd_loop
+
+        message = "`init` must be the identity element of `op`"
+        @test_throws message foreach_point(system_coords, neighbor_coords, pair;
+                                           parallelization_backend,
+                                           simd = Val(true)) do point, neighbors
+            mapreduce_neighbor((_...) -> 1, +, neighbors; init = 123)
+        end
+
+        # The unsafe version skips this check.
+        result = foreach_point_unsafe(system_coords, neighbor_coords, pair;
+                                      parallelization_backend,
+                                      simd = Val(true)) do point, neighbors
+            mapreduce_neighbor((_...) -> 1, +, neighbors; init = 123)
+        end
+        @test isnothing(result)
+    end
+
     @testset "SIMD Loop Block Size" begin
         @testset "$SIMDLoop" for SIMDLoop in (AutoSIMDLoop, NaiveSIMDLoop)
             @test SIMDLoop() === SIMDLoop{8}()

@@ -89,6 +89,8 @@ end
     (; cell_list) = neighborhood_search
     (; first_bin_index) = cell_list.cells
 
+    SAFE && check_init(op, init)
+
     # The cell of the point in the grid of the neighbor point set.
     cell = cell_coords(point_coords, neighborhood_search)
 
