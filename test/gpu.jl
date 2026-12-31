@@ -35,6 +35,35 @@ end
     @test extrema(n_neighbors_gpu) == (11, 29)
 end
 
+@testset verbose=true "`$(nameof(foreach_point_))`" for foreach_point_ in
+                                                        (foreach_point,
+                                                         foreach_point_unsafe)
+    to_gpu(x) = PointNeighbors.Adapt.adapt(parallelization_backend, x)
+
+    cell_list = FullGridCellList(; search_radius = 1.0f0, min_corner = (0.0f0, 0.0f0),
+                                 max_corner = (10.0f0, 10.0f0))
+    nhs = GridNeighborhoodSearch{2}(; cell_list, search_radius = 1.0f0, n_points = 10)
+
+    # Spread points evenly on a horizontal line with a distance of 0.75,
+    # so that each point has itself and the adjacent points as neighbors.
+    coords = [i == 1 ? 0.75f0 * j : 5.0f0 for i in 1:2, j in 1:10]
+    initialize!(nhs, coords, coords)
+
+    nhs_gpu = to_gpu(nhs)
+    coords_gpu = to_gpu(coords)
+    neighbor_sums = to_gpu(zeros(Int32, 10))
+    foreach_point_(coords_gpu, coords_gpu, nhs_gpu) do point, neighbors
+        neighbor_sum = mapreduce_neighbor(+, neighbors;
+                                          init = Int32(0)) do point_, neighbor,
+                                                              pos_diff, distance
+            neighbor % Int32
+        end
+        @inbounds neighbor_sums[point] = neighbor_sum
+    end
+
+    @test Array(neighbor_sums) == [3, 6, 9, 12, 15, 18, 21, 24, 27, 19]
+end
+
 @testset verbose=true "`update!` cell overflow" begin
     to_gpu(x) = PointNeighbors.Adapt.adapt(parallelization_backend, x)
 
