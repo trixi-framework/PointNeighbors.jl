@@ -403,9 +403,10 @@ end;
         results_expected = neighbor_sums_expected(system_coords, neighbor_coords,
                                                   search_radius)
 
-        # The SIMD-vectorized loop is also used for fewer neighbor points than a SIMD
-        # block. Then, all neighbors are computed by its scalar loop for the remaining points.
-        is_simd = true
+        # The SIMD loads of a block need at least as many neighbor points as the block size
+        # of 8 (of the default `AutoSIMDLoop`). For fewer neighbor points
+        # (in the third point set), the regular loop is used.
+        is_simd = size(neighbor_coords, 2) >= 8
 
         @testset "$layout, $(nameof(foreach_point_)), $(nameof(typeof(backend))), simd = $simd" for layout in
                                                                                                     ("AoS",
@@ -599,6 +600,32 @@ end;
         initialize!(nhs, 2, coords2)
     end
 
+    @testset "Ranges with Few Points at the Array Bounds" begin
+        # The first and the last three points in the sorted order are in isolated clusters,
+        # so their ranges have fewer points than a block and are at the array bounds.
+        offsets = 0.5 * rand(Random.Xoshiro(5), 2, 16)
+        coords_ = offsets .+ [zeros(3); fill(5.0, 10); fill(10.0, 3)]'
+        n_points = size(coords_, 2)
+
+        @testset "Block Size $block_size" for block_size in (4, 8, 16)
+            nhs_ = sorting_nhs([coords_], 1.0; simd_loop = NaiveSIMDLoop(; block_size))
+            system_coords, _ = sorted_coords(nhs_, [coords_], 1)
+
+            # `values[neighbor]` throws a `BoundsError` if any lane is out of bounds.
+            values = collect(1.0:n_points)
+            f_checked(point, neighbor, pos_diff, distance) = values[neighbor]
+            results = zeros(n_points)
+            foreach_point(system_coords, system_coords, grid_nhs_pair(nhs_, 1, 1);
+                          parallelization_backend = SerialBackend(),
+                          simd = Val(true)) do point, neighbors
+                results[point] = mapreduce_neighbor(f_checked, +, neighbors; init = 0.0)
+            end
+
+            expected = neighbor_sums_expected(system_coords, system_coords, 1.0)
+            @test results == [Float64(result[2][1]) for result in expected]
+        end
+    end
+
     @testset "Different Element Types" begin
         # With `simd = Val(true)`, all coordinates must have the same type
         system_coords, _ = sorted_coords(nhs, coords, 1)
@@ -638,8 +665,10 @@ end;
         system_coords, _ = sorted_coords(nhs, coords, 1)
         pair = grid_nhs_pair(nhs, 1, 1)
 
+        # Errors thrown in a threaded loop can crash the other threads.
         function run_simd(f_)
             foreach_point(system_coords, system_coords, pair;
+                          parallelization_backend = SerialBackend(),
                           simd = Val(true)) do point, neighbors
                 mapreduce_neighbor(f_, +, neighbors; init = 0.0)
             end
